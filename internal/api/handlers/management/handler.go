@@ -84,7 +84,6 @@ type Handler struct {
 	proxyPoolManager      *proxypool.Manager
 	runtimeConfigApplier  configApplier
 	clientConfigUpdater   func(*config.Config) error
-	libraryCleanupTasks   *libraryCleanupTaskManager
 	agentIdentityBaseURL  string
 	lifetime              managementLifetime
 	cleanupStopOnce       sync.Once
@@ -349,7 +348,6 @@ func (h *Handler) SetAuthManager(manager *coreauth.Manager) {
 	}
 	h.mu.Lock()
 	if h.authManager != manager {
-		h.libraryCleanupTasks = nil
 		h.authManager = manager
 		h.usage.rebindDirectory()
 		h.credentialResources().resetDirectory()

@@ -12,11 +12,23 @@ func (h *Handler) publishRuntimeSnapshot(next *config.Config) {
 	if invalidatesCapture(old, next) {
 		h.captures.Reset()
 	}
-	h.settings.published.Store(next)
-	if old != nil && (next == nil || old.AuthDir != next.AuthDir) {
+	// A direct embedder can admit work before the first configuration
+	// exists. Bind a new root and retire its predecessor together, even
+	// on the first transition from an empty root to an explicit one.
+	if credentialRootChanged(old, next) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		h.credentialResources().resetDirectory()
 		h.oauth.cancelPending(false)
 	}
+	h.settings.published.Store(next)
+}
+
+func credentialRootChanged(old, next *config.Config) bool {
+	if old == nil {
+		return next != nil && next.AuthDir != ""
+	}
+	return next == nil || old.AuthDir != next.AuthDir
 }
 
 func invalidatesCapture(old, next *config.Config) bool {

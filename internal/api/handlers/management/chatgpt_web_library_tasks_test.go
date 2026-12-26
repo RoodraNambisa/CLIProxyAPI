@@ -35,15 +35,15 @@ func TestLibraryCleanupTaskConcurrencyCancelAndNoAccountCooling(t *testing.T) {
 		return p, ctx.Err()
 	}
 	manager.RegisterExecutor(executor)
-	var targets []libraryCleanupTarget
+	var targets []coreauth.LibraryCleanupTarget
 	for _, id := range []string{"one", "two", "three"} {
 		a, err := manager.Register(t.Context(), &coreauth.Auth{ID: id, FileName: id, Provider: chatgptwebauth.Provider, Status: coreauth.StatusActive})
 		if err != nil {
 			t.Fatal(err)
 		}
-		targets = append(targets, libraryCleanupTarget{Name: id, AuthID: a.ID, InstanceID: a.RuntimeInstanceID()})
+		targets = append(targets, coreauth.LibraryCleanupTarget{Name: id, AuthID: a.ID, InstanceID: a.RuntimeInstanceID()})
 	}
-	tasks := &libraryCleanupTaskManager{}
+	tasks := manager.LibraryCleanup()
 	task, err := tasks.Start(targets, 2, manager)
 	if err != nil {
 		t.Fatal(err)
@@ -113,8 +113,8 @@ func TestLibraryCleanupTaskWaitsForExistingRequest(t *testing.T) {
 		t.Fatal("request rejected")
 	}
 	defer release()
-	tasks := &libraryCleanupTaskManager{}
-	_, err = tasks.Start([]libraryCleanupTarget{{Name: "one", AuthID: a.ID, InstanceID: a.RuntimeInstanceID()}}, 1, manager)
+	tasks := manager.LibraryCleanup()
+	_, err = tasks.Start([]coreauth.LibraryCleanupTarget{{Name: "one", AuthID: a.ID, InstanceID: a.RuntimeInstanceID()}}, 1, manager)
 	if err != nil {
 		t.Fatal(err)
 	}

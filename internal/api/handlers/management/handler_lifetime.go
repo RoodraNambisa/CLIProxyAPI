@@ -65,19 +65,6 @@ func (l *managementLifetime) stopping() bool {
 	return l.drained != nil
 }
 
-func (h *Handler) taskShutdowns() []func(context.Context) error {
-	calls := h.tasks.shutdowns()
-	// Library cleanup belongs to the current credential manager. Do not
-	// initialize its SDK-owned worker just to shut down an idle handler.
-	h.mu.Lock()
-	library := h.libraryCleanupTasks
-	h.mu.Unlock()
-	if library != nil {
-		calls = append(calls, library.Shutdown)
-	}
-	return calls
-}
-
 // Shutdown cancels owned workers and waits for provider task managers.
 func (h *Handler) Shutdown(ctx context.Context) error {
 	if h == nil {
@@ -93,7 +80,7 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 		h.logs.previews.close()
 		h.credentialResources().routing.close()
 	})
-	calls := h.taskShutdowns()
+	calls := h.tasks.shutdowns()
 	results := make(chan error, len(calls))
 	for _, stop := range calls {
 		go func() { results <- stop(ctx) }()

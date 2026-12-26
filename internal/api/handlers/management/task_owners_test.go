@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync"
 	"testing"
 
@@ -27,15 +28,18 @@ func TestManagementShutdownSealsUninitializedTasks(t *testing.T) {
 	if !errors.Is(err, errUsagePruneTasksClosed) {
 		t.Fatalf("prune: %v", err)
 	}
-	manager := coreauth.NewManager(nil, nil, nil)
+	manager, a := cleanupOwnerFixture(t, func(context.Context) error { return nil })
 	h.SetAuthManager(manager)
-	tasks, bound := h.libraryTaskDependencies()
-	if bound != manager || tasks == manager.LibraryCleanup() {
-		t.Fatal("late request acquired shared SDK cleanup owner")
+	c, w := newChatGPTWebAccountInfoRequest(http.MethodPost, cleanupAllBody)
+	h.StartChatGPTWebLibraryCleanup(c)
+	if w.Code != http.StatusServiceUnavailable || manager.LibraryCleanup().Done() != nil {
+		t.Fatalf("library: request after shutdown returned %d", w.Code)
 	}
-	if _, err := tasks.Start([]coreauth.LibraryCleanupTarget{{AuthID: "fixture"}}, 1, bound); err == nil || err.Error() != "library cleanup is shutting down" {
-		t.Fatalf("library: %v", err)
+	target := coreauth.LibraryCleanupTarget{Name: a.FileName, AuthID: a.ID, InstanceID: a.RuntimeInstanceID()}
+	if _, err := manager.LibraryCleanup().Start([]coreauth.LibraryCleanupTarget{target}, 1, manager); err != nil {
+		t.Fatalf("late request affected the manager: %v", err)
 	}
+	<-manager.LibraryCleanup().Done()
 }
 
 func TestConcurrentTaskAccessAndShutdownShareOwners(t *testing.T) {
