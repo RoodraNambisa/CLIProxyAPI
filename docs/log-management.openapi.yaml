@@ -810,7 +810,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [all, websocket, ws_recovery, persistent, updates, switched, echoed, unreported, compatibility, changed, retried, issues]
+            enum: [all, websocket, ws_recovery, upstream_http, upstream_sse, upstream_ws, ws_fallback, ws_reconnect, target_switch, persistent, updates, switched, echoed, unreported, compatibility, changed, retried, issues]
         - { name: image_aggregation_role, in: query, schema: { type: string, enum: [all, attempt, delivery] } }
         - { name: image_aggregation_batch, in: query, schema: { type: string, maxLength: 64 } }
         - { name: image_aggregation_index, in: query, schema: { type: integer } }
@@ -1699,6 +1699,38 @@ components:
         failed_files:
           type: integer
           format: int64
+    AttemptDetail:
+      type: object
+      description: An observed dispatch. Gaps in the first and most recent attempt numbers represent evicted entries.
+      required: [number, outcome]
+      properties:
+        number: { type: integer, minimum: 1 }
+        outcome: { type: string, enum: [unknown, success, failed] }
+        auth_index: { type: string }
+        duration_ms: { type: integer, format: int64, minimum: 0 }
+        status_code: { type: integer }
+        upstream_status_code: { type: integer }
+        error_code: { type: string }
+        upstream_target:
+          type: string
+          description: Origin plus an optional public route template. No user info, query, resource ID or deployment path.
+        upstream_transport: { type: string, enum: [http, sse, websocket] }
+        ws_transfer: { type: string }
+        ws_connection: { type: string }
+        ws_recovery: { type: string }
+        ws_recovery_reason: { type: string }
+        ws_interrupt: { type: string }
+    DetailEntry:
+      type: object
+      description: Request detail. Older records can lack protocol or destination evidence.
+      properties:
+        upstream_target: { type: string }
+        upstream_transport: { type: string, enum: [http, sse, websocket] }
+        attempt_details:
+          type: array
+          maxItems: 16
+          items:
+            $ref: "#/components/schemas/AttemptDetail"
     UsagePage:
       type: object
       required:
@@ -1710,6 +1742,7 @@ components:
         - request_path_supported
         - execution_filters_supported
         - websocket_filters_supported
+        - upstream_filters_supported
         - total_matched
         - request_id_supported
         - offset
@@ -1730,6 +1763,9 @@ components:
         request_path_supported: { type: boolean }
         execution_filters_supported: { type: boolean }
         websocket_filters_supported: { type: boolean }
+        upstream_filters_supported:
+          type: boolean
+          description: The upstream protocol, recovery and target switch filters match all retained attempts.
         attempt_auth_labels:
           type: object
           additionalProperties: { type: string }
@@ -1737,11 +1773,11 @@ components:
         items:
           type: array
           items:
-            type: object
+            $ref: "#/components/schemas/DetailEntry"
         details:
           type: array
           items:
-            type: object
+            $ref: "#/components/schemas/DetailEntry"
         snapshot:
           type: string
         request_id_supported:

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"gopkg.in/yaml.v3"
 )
@@ -69,7 +71,9 @@ func TestUsageWireTypes(t *testing.T) {
 	}
 	checkWireFields(t, reflect.TypeFor[config.UsageModelPrice](), "ModelPrice", schemas)
 	checkWireFields(t, reflect.TypeFor[registry.CatalogStatus](), "CatalogStatus", readContract(t, "catalogs").Components.Schemas)
-	checkWireFields(t, reflect.TypeFor[usage.DetailPage](), "UsagePage", readContract(t, "log-management").Components.Schemas)
+	logs := readContract(t, "log-management").Components.Schemas
+	checkWireFields(t, reflect.TypeFor[usage.DetailPage](), "UsagePage", logs)
+	checkWireFields(t, reflect.TypeFor[executor.AttemptDetail](), "AttemptDetail", logs)
 }
 
 func checkWireFields(t *testing.T, typ reflect.Type, name string, schemas map[string]wireSchema) {
@@ -126,6 +130,11 @@ func checkWireFieldType(t *testing.T, path string, typ reflect.Type, schema wire
 		want = "boolean"
 	case reflect.Float32, reflect.Float64:
 		want = "number"
+	case reflect.Uint8, reflect.Uint16:
+		want = "integer"
+		if typ.Implements(reflect.TypeFor[encoding.TextMarshaler]()) {
+			want = "string"
+		}
 	case reflect.Int, reflect.Int32, reflect.Int64, reflect.Uint64:
 		want = "integer"
 	case reflect.Struct:
