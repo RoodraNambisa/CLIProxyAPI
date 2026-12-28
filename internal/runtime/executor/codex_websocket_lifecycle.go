@@ -325,3 +325,35 @@ func closeCodexWebsocketSessionsForAuth(store *codexWebsocketSessionStore, authI
 		closeCodexWebsocketSession(toClose[i], reason)
 	}
 }
+
+// releaseForHTTP retires only the idle transport, not its downstream
+// subscription. The next native attempt can bind a fresh connection. Do not
+// create a session for HTTP-only callers or interrupt an in-flight exchange.
+func (e *CodexWebsocketsExecutor) releaseForHTTP(id string) {
+	if e == nil || e.store == nil || id == "" {
+		return
+	}
+	e.store.mu.Lock()
+	sess := e.store.sessions[id]
+	e.store.mu.Unlock()
+	if sess == nil {
+		return
+	}
+	sess.reqMu.Lock()
+	defer sess.reqMu.Unlock()
+	e.clearIdleForHTTP(sess)
+}
+
+// The caller serializes this change with the previous websocket exchange.
+func (e *CodexWebsocketsExecutor) clearIdleForHTTP(sess *codexWebsocketSession) {
+	if sess == nil {
+		return
+	}
+	sess.connMu.Lock()
+	conn := sess.conn
+	sess.connMu.Unlock()
+	sess.instructionChain = helps.CodexInstructionChain{}
+	if conn != nil {
+		e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "http_fallback", nil)
+	}
+}

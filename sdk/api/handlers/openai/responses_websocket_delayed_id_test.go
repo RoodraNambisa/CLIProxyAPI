@@ -155,7 +155,7 @@ func TestResponsesWebsocketDelayedChildReplayAcrossTurns(t *testing.T) {
 	f.send(f.upstream, first)
 	f.send(f.upstream, parent)
 	// Unknown metadata must not select a child or suppress its first delta.
-	f.forward(`{"type":"response.metadata","response_id":"unrelated"}`)
+	f.send(f.upstream, `{"type":"response.metadata","response_id":"unrelated"}`)
 	f.forward(`{"type":"response.output_text.delta","response_id":"r3","delta":"first"}`)
 	f.forward(`{"type":"response.created","response":{"id":"r3","previous_response_id":"r2"}}`)
 	f.send(f.upstream, first)

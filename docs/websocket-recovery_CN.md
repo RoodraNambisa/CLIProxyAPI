@@ -8,6 +8,10 @@
 
 `streaming.trust-upstream-sse` 默认关闭，通常保留默认即可。只在 HTTP 上游能够稳定返回完整 SSE、无需补全 `response.completed` 中的输出时开启。此开关不会启用或关闭 WebSocket，也不会改变 WebSocket 的增量续接。
 
+普通 Responses 客户端收到公开事件。订阅用量、内部计时和限流通知由服务端处理，Codex 客户端仍能收到会话元数据。HTTP SSE 与 WebSocket 会按每个响应中实际过滤的带序号事件校正 `sequence_number`。若 SSE 的 `event` 和 JSON 类型冲突，以内容为准，普通增量不会被错误的完成标题截断。
+
+同一客户端连接切到只支持 HTTP 的 Codex 凭证时，服务端释放旧上游 WebSocket，保留客户端连接和可重建的历史。切回 WebSocket 时重新建立上游连接。不能证明属于当前连接的响应 ID 不用于增量续接。
+
 HTTP 200 表示响应头已发出。上游完成后，CPA 还要把终态写给客户端。HTTP 要求写出并刷新对应帧，WebSocket 要求终态消息写入成功。这是服务端可观测的交付结果，客户端应用仍需自行消费事件。
 
 - WebSocket 在未收到终态时关闭，可能返回 408。HTTP 首包已发送后发生错误，客户端应同时检查流中的错误事件。

@@ -153,6 +153,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return nil, err
 	}
 	if x.fallback {
+		e.clearIdleForHTTP(x.session)
 		x.unlockSession()
 		x.bodies.release()
 		// Streaming receives an already translated Responses frame.
@@ -161,6 +162,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		cliproxyexecutor.ObserveWSRecovery(wireCtx, cliproxyexecutor.WSRecoveryReasonUpgradeRejected, 0)
 		return e.CodexExecutor.executeStream(wireCtx, auth, req, opts, true)
 	}
+	turn.MarkNativeWebsocket()
 	stream := x.newStream(wireCtx)
 	if err = stream.bootstrap(wireCtx, gate); err != nil {
 		x.releaseReader(wireCtx, "bootstrap_error", err)

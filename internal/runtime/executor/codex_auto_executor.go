@@ -113,6 +113,8 @@ func (e *CodexAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 		if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
 			return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
 		}
+		e.wsExec.releaseForHTTP(executionSessionIDFromOptions(opts))
+		cliproxyexecutor.WebsocketTurnFromContext(ctx).MarkHTTPFallback()
 		cliproxyexecutor.ObserveWSTransport(ctx, "websocket", "http", "", "", "")
 	}
 	return e.httpExec.ExecuteStream(ctx, auth, req, opts)

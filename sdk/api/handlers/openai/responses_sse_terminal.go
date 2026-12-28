@@ -42,16 +42,11 @@ func (f *responsesSSEFramer) observeTerminal(frame, payload []byte) {
 	// Query only the envelope fields. ParseBytes would copy the entire delta
 	// or tool result into a string on every event.
 	eventType := gjson.GetBytes(payload, "type").String()
-	hasError := eventType == "error" || eventType == "response.failed" || eventType == "response.error"
-	for _, line := range handlers.SplitSSELines(frame) {
-		if value, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("event:")); ok {
-			headerType := string(bytes.TrimSpace(value))
-			if eventType == "" || responsesSSETerminalEvent(headerType) {
-				eventType = headerType
-			}
-		}
+	headerType := responseEventHeader(frame)
+	if eventType == "" || responseErrorEvent(headerType) && responsesSSETerminalEvent(eventType) {
+		eventType = headerType
 	}
-	hasError = hasError || eventType == "error" || eventType == "response.failed" || eventType == "response.error"
+	hasError := responseErrorEvent(eventType)
 	for _, path := range []string{"error", "response.error"} {
 		value := gjson.GetBytes(payload, path)
 		hasError = hasError || (value.Exists() && value.Type != gjson.Null)

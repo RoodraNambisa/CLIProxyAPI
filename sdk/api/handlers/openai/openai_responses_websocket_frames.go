@@ -22,6 +22,7 @@ import (
 // The parser spans transport chunks. A steering successor resets only the
 // response output, never the fact that client-visible output has started.
 type responsesWebsocketFrames struct {
+	sequence                             responseSequence
 	parser                               executorhelps.ResponsesStreamChunks
 	indexed                              map[int64][]byte
 	fallback                             [][]byte
@@ -137,6 +138,11 @@ func (f *responsesWebsocketForwarder) observeInitialSteer(frames *responsesWebso
 
 func (f *responsesWebsocketForwarder) forwardFrame(c *gin.Context, frames *responsesWebsocketFrames, payload []byte) (*interfaces.ErrorMessage, error) {
 	event := gjson.Get(websocketTranscriptView(payload), "type").String()
+	drop := privateResponseEvent(event, true) || privateResponseEvent(event, false) && !isCodexResponsesClientRequest(c)
+	payload, _ = frames.sequence.project(payload, event, drop)
+	if drop {
+		return nil, nil
+	}
 	terminal := responsesWebsocketTerminalEvent(event)
 	socket := f.tools.socket
 	if socket != nil && socket.steering && strings.HasPrefix(event, "response.steer.") {

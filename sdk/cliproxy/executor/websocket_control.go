@@ -713,6 +713,14 @@ func (t *WebsocketTurn) MarkHTTPFallback() {
 	}
 }
 
+// MarkNativeWebsocket records the final transport when a retry successfully
+// acquired a WebSocket after HTTP. Earlier parents remain invalid.
+func (t *WebsocketTurn) MarkNativeWebsocket() {
+	if t != nil {
+		t.httpFallback.Store(false)
+	}
+}
+
 func (t *WebsocketTurn) UsedHTTPFallback() bool {
 	return t != nil && t.httpFallback.Load()
 }

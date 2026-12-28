@@ -168,3 +168,53 @@ func TestCodexWebsocketReaderBackpressureKeepsBurstAndTerminal(t *testing.T) {
 		t.Fatalf("got %d handshakes", dials.Load())
 	}
 }
+
+func TestCodexHTTPOnlyAttemptRetiresIdleWebsocket(t *testing.T) {
+	e, ws, opts, dials := newCodexRoundTrip(t, 0)
+	exec := &CodexAutoExecutor{wsExec: e, httpExec: e.CodexExecutor}
+	signal := exec.UpstreamDisconnectChan("roundtrip")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if websocket.IsWebSocketUpgrade(r) {
+			t.Error("HTTP-only channel dialed WebSocket")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"type":"response.completed","response":{"id":"http","status":"completed","model":"gpt-5.4","output":[]}}
+
+`))
+	}))
+	defer server.Close()
+	httpAuth := &cliproxyauth.Auth{ID: "http", Provider: "codex", ProxyURL: "direct", Attributes: map[string]string{"api_key": "fixture", "base_url": server.URL}}
+	req := core.Request{Model: "gpt-5.4", Payload: []byte(`{"model":"gpt-5.4","input":"next"}`)}
+	opts.Stream = true
+	turn := &core.WebsocketTurn{}
+	ctx := core.WithWebsocketTurn(core.WithDownstreamWebsocket(t.Context()), turn)
+	for i, auth := range []*cliproxyauth.Auth{ws, httpAuth, ws} {
+		stream, err := exec.ExecuteStream(ctx, auth, req, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for c := range stream.Chunks {
+			if c.Err != nil {
+				t.Fatal(c.Err)
+			}
+		}
+		if turn.UsedHTTPFallback() != (i == 1) {
+			t.Fatalf("turn %d: stale transport", i)
+		}
+		sess := e.getOrCreateSession("roundtrip")
+		sess.connMu.Lock()
+		attached := sess.conn != nil
+		sess.connMu.Unlock()
+		if attached != (i != 1) {
+			t.Fatal("stale upstream connection")
+		}
+		select {
+		case <-signal:
+			t.Fatal("idle peer closed downstream socket")
+		default:
+		}
+	}
+	if dials.Load() != 2 || !turn.ConnectionChanged() {
+		t.Fatalf("dials %d", dials.Load())
+	}
+}
