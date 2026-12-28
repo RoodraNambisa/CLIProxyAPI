@@ -472,24 +472,28 @@ func TestDeleteProxyPoolRejectsReferencedPool(t *testing.T) {
 }
 
 func TestGetConfigMasksGlobalAndPoolProxyPasswords(t *testing.T) {
+	// Match a credential-specific marker, including in nested fields.
+	// Legitimate capability names may contain the word "secret".
+	const marker = "synthetic-proxy-password"
+	proxy := func(user string) string { return "http://" + user + ":" + marker + "@proxy.example:8080" }
 	rewriteBody := map[string]any{"trace": int64(9007199254740993)}
 	cfg := &config.Config{SDKConfig: config.SDKConfig{
-		ProxyURL: "http://global:secret@proxy.example:8080",
+		ProxyURL: proxy("global"),
 		ProxyPools: []config.ProxyPoolConfig{{Name: "pool", Entries: []config.ProxyPoolEntryConfig{{
-			ID: "node", URLTemplate: "socks5h://pool:secret@proxy.example:1080",
+			ID: "node", URLTemplate: "socks5h://pool:" + marker + "@proxy.example:1080",
 		}}}},
 		ErrorResponseRewrites: []config.ErrorResponseRewriteRule{{
 			StatusCode: http.StatusTooManyRequests, ResponseBody: &rewriteBody,
 		}},
-	}, GeminiKey: []config.GeminiKey{{ProxyURL: "http://gemini:secret@proxy.example:8080"}},
-		InteractionsKey: []config.GeminiKey{{ProxyURL: "http://interactions:secret@proxy.example:8080"}},
-		CodexKey:        []config.CodexKey{{ProxyURL: "http://codex:secret@proxy.example:8080"}},
-		ClaudeKey:       []config.ClaudeKey{{ProxyURL: "http://claude:secret@proxy.example:8080"}},
+	}, GeminiKey: []config.GeminiKey{{ProxyURL: proxy("gemini")}},
+		InteractionsKey: []config.GeminiKey{{ProxyURL: proxy("interactions")}},
+		CodexKey:        []config.CodexKey{{ProxyURL: proxy("codex")}},
+		ClaudeKey:       []config.ClaudeKey{{ProxyURL: proxy("claude")}},
 		VertexCompatAPIKey: []config.VertexCompatKey{{
-			ProxyURL: "http://vertex:secret@proxy.example:8080",
+			ProxyURL: proxy("vertex"),
 		}},
 		OpenAICompatibility: []config.OpenAICompatibility{{APIKeyEntries: []config.OpenAICompatibilityAPIKey{{
-			ProxyURL: "http://compat:secret@proxy.example:8080",
+			ProxyURL: proxy("compat"),
 		}}}},
 	}
 	h := NewHandlerWithoutConfigFilePath(cfg, nil)
@@ -497,8 +501,8 @@ func TestGetConfigMasksGlobalAndPoolProxyPasswords(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/config", nil)
 	h.GetConfig(ctx)
-	if strings.Contains(recorder.Body.String(), "secret") {
-		t.Fatalf("config response leaked proxy password: %s", recorder.Body.String())
+	if strings.Contains(recorder.Body.String(), marker) {
+		t.Fatal("config response leaked a proxy password")
 	}
 	if !strings.Contains(recorder.Body.String(), `"trace":9007199254740993`) {
 		t.Fatalf("config response changed response-body integer: %s", recorder.Body.String())
@@ -510,8 +514,8 @@ func TestGetConfigMasksGlobalAndPoolProxyPasswords(t *testing.T) {
 	if !strings.Contains(body["proxy-url"].(string), "********") {
 		t.Fatalf("proxy-url was not masked: %#v", body["proxy-url"])
 	}
-	if cfg.GeminiKey[0].ProxyURL != "http://gemini:secret@proxy.example:8080" ||
-		cfg.OpenAICompatibility[0].APIKeyEntries[0].ProxyURL != "http://compat:secret@proxy.example:8080" {
+	if cfg.GeminiKey[0].ProxyURL != proxy("gemini") ||
+		cfg.OpenAICompatibility[0].APIKeyEntries[0].ProxyURL != proxy("compat") {
 		t.Fatal("GetConfig mutated nested proxy URLs")
 	}
 }
