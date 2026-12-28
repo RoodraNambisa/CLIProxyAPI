@@ -2,6 +2,7 @@
 
 | 需求 | 从哪里开始 | 选择的凭证 |
 | --- | --- | --- |
+| 在对话中提交录音 | 在 `/v1/responses` 的用户消息里传 `input_audio` | 支持音频输入的 Codex 模型和凭证 |
 | 读取已经上传到上游的视频 | `POST /v1/responses`，传上游 `file_id` | 支持 Responses 视频的 Codex API 或 OpenAI 兼容渠道 |
 | 应用自行取帧和音频 | `POST /v1/responses`，传 `video_id` 并回应工具调用 | 支持原生视频的 API 渠道，或使用完整历史的 Codex OAuth |
 | 从 CPA 临时上传一段 MP4 | 先 `POST /v1/files`，再 `POST /v1/responses` | 有模型和读帧权限的官方 Codex OAuth 账号 |
@@ -47,6 +48,14 @@ codex:
 - **选择路径**。Codex 的 `quicksilver=v2` 通话取得上游 ID 后，CPA 在交付 SDP 前连接该通话的控制通道并等待 `session.started`。暂时性连接错误最多重试一次。仍然不可用时，只有成功挂断原通话才会使用同一凭证重新协商一次中继。无法确认清理时返回 `realtime_cleanup_unconfirmed`。原始建连失败、认证拒绝、限流、客户端取消均不会通过重新创建通话绕过。显式指定其他控制协议时直接采用中继。
 - **通话中**。同一调用方随后加入时共享控制连接。控制通道中断后只尝试重连原通话，不重放已经发送的命令。客户端拿到 SDP 后，CPA 无法单方面将媒体改走中继。若信令成功但 ICE 或 DTLS 无法连通，请在客户端结束旧通话后用中继重新发起。
 - **项目渠道**。公开 Live 的[控制接口](https://developers.openai.com/api/docs/guides/realtime-server-controls)与 Codex OAuth 不同，且新建项目会话可能产生[初始化费用](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live#webrtc-initialization-charges)。自动模式直接使用中继，避免因第二次提交重复计费。需要直连时选择 `direct`。
+
+## Codex 录音附件
+
+可在用户消息的 `content` 数组中发送 `input_audio`，在 `audio_url` 放置以 `data:audio/mp4;base64,` 开头的 M4A 数据。先确认模型支持音频输入。录音会随请求发给上游，提交前请确认有权分享。
+
+有些录音虽然使用 `.m4a` 扩展名，实际内容却是带 ADTS 帧头的裸 AAC。Codex 执行器检查内联数据的帧头，在内存中把这类 AAC-LC 重新封装为 M4A，保留原始音频帧。无需安装外部工具或另开多媒体开关。已有 M4A、WAV 和外部链接保持原样，CPA 不会下载远程音频。HTTP、WebSocket 和上下文压缩共用处理逻辑。
+
+单个请求中待封装的 ADTS 数据解码后合计最多 64 MiB，最多 4096 段。格式须保持一致，每帧包含一个音频块。对于损坏、截断或本地无法封装的帧，建议从原始录音重新导出 M4A 或 WAV。更改文件名无法修复音频内容。
 
 ## 原生 Responses 视频
 
@@ -221,6 +230,7 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 
 | 现象 | 先检查 |
 | --- | --- |
+| `invalid_audio_data` | 确认录音可完整播放、未截断且模型支持音频输入。若错误指向 ADTS，先重新导出录音，过长的文件可分段发送 |
 | 上传返回 404 | 短视频开关、调用密钥的 Codex 权限，以及是否已更新后端 |
 | `video_file_not_found` | 暂存已过期、被删除、密钥不同或请求落在另一实例 |
 | `model_not_found` | 先检查实际出站 `User-Agent` 和 `Version` 是否满足模型目录的 `minimal_client_version`，再核对模型名和账号权限。关闭版本策略时请自行保持客户端兼容 |

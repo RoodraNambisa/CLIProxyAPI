@@ -57,7 +57,7 @@ func (x *codexWSExchange) prepareSteering(ctx context.Context, preparedIdentity 
 			if tierSource != "" && gjson.GetBytes(control, "service_tier").Exists() {
 				filtered = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, control, nil, filtered, rule, nil)
 			}
-			return filtered, nil
+			return prepareCodexAudio(ctx, filtered)
 		})
 		if errPrepare != nil {
 			return prepared, cliproxyexecutor.SteerReasoning{}, errPrepare

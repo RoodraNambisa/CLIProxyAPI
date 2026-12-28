@@ -112,6 +112,10 @@ func (e *CodexExecutor) prepareCodexHTTPPayload(
 	}
 
 	compat := helps.APIKeyModelIsCompat(req)
+	body, err = prepareCodexAudio(ctx, body)
+	if err != nil {
+		return codexHTTPPayload{}, err
+	}
 	body = helps.SanitizeCodexInputItemIDs(body)
 	body = helps.SanitizeCodexReasoningEncryptedContent(ctx, "codex executor", body, compat)
 	if route.mode != codexHTTPCompact {

@@ -190,6 +190,10 @@ func (x *codexWSExchange) prepareBody(ctx context.Context, req cliproxyexecutor.
 	if err != nil {
 		return nil, nil, err
 	}
+	body, err = prepareCodexAudio(ctx, body)
+	if err != nil {
+		return nil, nil, err
+	}
 	body = helps.SanitizeCodexInputItemIDs(body)
 	body = helps.SanitizeCodexReasoningEncryptedContent(ctx, "codex websockets executor", body, helps.APIKeyModelIsCompat(req))
 	body, err = helps.EnsureCodexWebSearchHistoryTool(body, auth, prepared.ResponsesLite.Enabled)
