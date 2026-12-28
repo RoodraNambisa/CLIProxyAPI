@@ -140,7 +140,11 @@ func (h *Handler) dialProject(ctx context.Context, proxy string, lease *auth.Cod
 }
 
 func (h *Handler) dialProjectAt(ctx context.Context, proxy string, lease *auth.CodexLiveLease, selected *auth.Auth, target string) (*websocket.Conn, *projectFailure) {
-	unavailable := &projectFailure{status: 503, code: "live_provider_unavailable", message: "Invalid Live project configuration"}
+	return h.dialProjectWithID(ctx, proxy, lease, selected, target, "")
+}
+
+func (h *Handler) dialProjectWithID(ctx context.Context, proxy string, lease *auth.CodexLiveLease, selected *auth.Auth, target, safety string) (*websocket.Conn, *projectFailure) {
+	unavailable := &projectFailure{status: 503, code: "live_provider_unavailable", message: "Invalid media project configuration"}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil || lease.PrepareHttpRequest(req) != nil {
 		return nil, unavailable
@@ -149,6 +153,9 @@ func (h *Handler) dialProjectAt(ctx context.Context, proxy string, lease *auth.C
 	// headers. Caller cookies, subprotocols and organization do not cross.
 	for _, key := range []string{"Connection", "Upgrade", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Sec-WebSocket-Extensions", "Sec-WebSocket-Protocol"} {
 		req.Header.Del(key)
+	}
+	if safety != "" && req.Header.Get("OpenAI-Safety-Identifier") == "" {
+		req.Header.Set("OpenAI-Safety-Identifier", safety)
 	}
 	if req.URL.Scheme == "https" {
 		req.URL.Scheme = "wss"
@@ -263,7 +270,7 @@ func readProjectCommands(peer *websocket.Conn, send func([]byte) error, valid fu
 			return err
 		}
 		if kind != websocket.TextMessage || n > maxFrame || !valid(frame.Bytes()) {
-			_ = peer.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "Invalid Live command or session change"), time.Now().Add(time.Second))
+			_ = peer.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "Invalid media command or session change"), time.Now().Add(time.Second))
 			return errInvalidStart
 		}
 		err = send(frame.Bytes())

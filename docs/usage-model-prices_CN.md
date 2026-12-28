@@ -23,7 +23,7 @@ Kimi 当前计费页的公开文本未显示 K2 系列单价。`kimi-k2.6` 采�
 
 ## 图片、Realtime 和 Live
 
-「使用统计 → 模型价格 → 多模态默认价」按模型 ID 搜索。2026-12-19 的目录包含 10 个图片、8 个 Realtime、6 个 Live 对话名称和 3 个转写及翻译名称。其中 `gpt-image-2.5`、`gpt-image-2.6` 两个系列简称和 3 个 `gpt-live-*-codex` 名称采用对应公开型号的参考价。旧版 Image 1 系列保留历史价格。OAuth 消耗和渠道的实际结算以提供商为准。价格表不改变模型权限。
+「使用统计 → 模型价格 → 多模态默认价」按模型 ID 搜索。2026-12-28 的目录包含 10 个图片、8 个 Realtime、6 个 Live 对话名称、3 个实时转写及翻译名称和 12 个文件音频名称。其中 `gpt-image-2.5`、`gpt-image-2.6` 两个系列简称和 3 个 `gpt-live-*-codex` 名称采用对应公开型号的参考价。旧版 Image 1 系列保留历史价格。OAuth 消耗和渠道的实际结算以提供商为准。价格表不改变模型权限。
 
 | 类型 | 费用计算 |
 | --- | --- |
@@ -32,6 +32,10 @@ Kimi 当前计费页的公开文本未显示 K2 系列单价。`kimi-k2.6` 采�
 | [Live Transcribe](https://developers.openai.com/api/docs/models/gpt-live-transcribe) 和 [Realtime Whisper](https://developers.openai.com/api/docs/models/gpt-realtime-whisper) | 每分钟 0.017 美元，按上游回报的音频秒数计。 |
 | [Realtime Translate](https://developers.openai.com/api/docs/models/gpt-realtime-translate) | 每分钟 0.034 美元。无结算时按已转发的 PCM16 输入时长估算。详见[实时用量](media_CN.md#实时用量)。 |
 | [Live](https://developers.openai.com/api/docs/models/gpt-live-1.2) | 以会话累计时长计费。视频时段采用含语音的总价，剩余活跃时段和待机时段分别计算。项目 WebRTC 按[初始化规则](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live#webrtc-initialization-charges)计入前 15 秒，已包含的时长不重复加收。项目 Live 主 WebSocket 和 Codex OAuth 均不套用该 WebRTC 最低时长。后端委派有单独用量时按委派模型计入。 |
+
+### 项目文件音频
+
+`gpt-transcribe` 和 `whisper-1` 按上报的秒数折算分钟。只有文件时长时标作估算。旧版 4o 转写分别按文本输入、音频输入和文本输出 Token 计量。`gpt-4o-mini-tts` 使用文本输入和音频输出 Token。`tts-1` 和 `tts-1-hd` 按输入文本的 Unicode 码点数估算，每百万字符分别为 15 和 30 美元。普通二进制响应缺少计费所需数据时保留未知，不用网络耗时推断音频长度。参考[官方费率](https://developers.openai.com/api/docs/pricing)、[Mini TTS](https://developers.openai.com/api/docs/models/gpt-4o-mini-tts) 和 [TTS](https://developers.openai.com/api/docs/models/tts-1)。
 
 ### 按音频时长估算 Realtime
 

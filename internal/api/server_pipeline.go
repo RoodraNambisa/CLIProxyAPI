@@ -58,15 +58,21 @@ func requestPolicyMiddleware(currentConfig func() *config.Config) gin.HandlerFun
 		limit := current.MaxRequestBodyBytes
 		if c.Request.Method == http.MethodPost {
 			switch c.FullPath() {
-			case "/v1/live/sessions":
+			case "/v1/live/sessions", "/v1/live/connections", "/v1/live/connections/:connection_id",
+				"/v1/live/sessions/:session_id/fork", "/v1/realtime/client_secrets", "/v1/realtime/translations/client_secrets",
+				"/v1/realtime/calls", "/v1/realtime/translations/calls":
 				if limit <= 0 || limit > codexlive.MaxLiveEnvelope {
 					limit = codexlive.MaxLiveEnvelope
 				}
-			case "/v1/files":
+			case "/v1/files", "/v1/audio/transcriptions", "/v1/audio/translations":
 				// The multipart handler enforces its own streaming cap after
 				// reserving memory. Never pre-read chunked uploads here.
-				if limit <= 0 || limit > codexvideo.MaxUploadBytes {
-					limit = codexvideo.MaxUploadBytes
+				uploadLimit := int64(codexvideo.MaxUploadBytes)
+				if c.FullPath() != "/v1/files" {
+					uploadLimit = codexlive.MaxAudioEnvelope
+				}
+				if limit <= 0 || limit > uploadLimit {
+					limit = uploadLimit
 				}
 				if c.Request.ContentLength > limit {
 					c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "Upload exceeds request size limit"}})

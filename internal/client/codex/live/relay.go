@@ -95,6 +95,23 @@ type websocketWriter interface {
 }
 
 func copyWebsocket(destination websocketWriter, source *websocket.Conn, activity chan<- struct{}, cancel context.CancelCauseFunc, capture *realtimeCapture, toUpstream bool) error {
+	if toUpstream && capture != nil && capture.projectInput != nil {
+		return readProjectCommands(source, func(data []byte) error {
+			writer, err := destination.NextWriter(websocket.TextMessage)
+			if err != nil {
+				return err
+			}
+			if _, err = writer.Write(data); err != nil {
+				return err
+			}
+			if err = writer.Close(); err == nil && capture.usage != nil && capture.usage.speech != nil {
+				capture.usage.mu.Lock()
+				capture.usage.speech.sent(data)
+				capture.usage.mu.Unlock()
+			}
+			return err
+		}, capture.projectInput)
+	}
 	var meter *sessionUsage
 	if !toUpstream && capture != nil {
 		meter = capture.usage
@@ -159,7 +176,9 @@ func copyWebsocket(destination websocketWriter, source *websocket.Conn, activity
 		}
 		errClose := writer.Close()
 		if translate != nil && errCopy == nil && errClose == nil {
+			capture.usage.mu.Lock()
 			translate.sent(sent.Bytes())
+			capture.usage.mu.Unlock()
 			clear(sent.Bytes())
 		}
 		if meter != nil && errCopy == nil {

@@ -143,7 +143,15 @@ func TestServerCodexLiveUnsupportedCapabilitiesStayExplicit(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		s := newTestServerWithConfig(t, func(cfg *config.Config) { cfg.Debug = false; cfg.Codex.LiveEnabled = enabled })
 		defer s.codexLive.Close()
-		for _, path := range []string{"/v1/realtime/transcription_sessions", "/v1/realtime/translations", "/v1/realtime/translations/client_secrets", "/v1/realtime/calls/call_fixture/accept", "/v1/realtime/calls/call_fixture/reject", "/v1/realtime/calls/call_fixture/refer"} {
+		for _, path := range []string{"/v1/realtime/translations/client_secrets", "/v1/realtime/translations/calls", "/v1/audio/translations", "/v1/audio/transcriptions"} {
+			if w := liveAPIPost(s, path, true); w.Code != 404 {
+				t.Errorf("project-only route exposed %s %d", path, w.Code)
+			}
+			if w := liveAPIPost(s, path, false); w.Code != 401 {
+				t.Errorf("missing project authentication %s", path)
+			}
+		}
+		for _, path := range []string{"/v1/realtime/transcription_sessions", "/v1/realtime/translations", "/v1/realtime/calls/call_fixture/accept", "/v1/realtime/calls/call_fixture/reject", "/v1/realtime/calls/call_fixture/refer"} {
 			if w := liveAPIPost(s, path, true); w.Code != 501 || !strings.Contains(w.Body.String(), "realtime_capability_not_supported") {
 				t.Fatalf("unsupported %s did not return an explicit result", path)
 			}

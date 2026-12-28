@@ -21,6 +21,7 @@ import (
 )
 
 type handlerRuntime struct {
+	features      config.MultimediaConfig
 	base          *handlers.BaseAPIHandler
 	keepalive     time.Duration
 	mode          string
@@ -37,8 +38,10 @@ type Handler struct {
 	manager          *auth.Manager
 	usageManager     *usage.Manager
 	gate             admissionGate
-	sessionGate      admissionGate
+	projectGates     [projectFeatureCount]admissionGate
 	liveSessions     *callStore
+	realtimeCalls    *callStore
+	realtimeControl  projectControlCache
 	runtime          atomic.Pointer[handlerRuntime]
 	updateMu         sync.Mutex
 	closed           bool
@@ -74,6 +77,7 @@ func NewHandlerWithUsage(cfg *config.Config, manager *auth.Manager, dispatcher *
 		callURL:          "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas",
 		calls:            newCallStore(),
 		liveSessions:     newCallStore(),
+		realtimeCalls:    newCallStore(),
 		clientSecrets:    newClientSecretStore(),
 		secretRandom:     rand.Reader,
 	}
@@ -96,6 +100,7 @@ func (h *Handler) UpdateConfig(cfg *config.Config) {
 		return
 	}
 	runtime := &handlerRuntime{
+		features:      cfg.Multimedia,
 		base:          handlers.NewBaseAPIHandlers(&cfg.SDKConfig, h.manager),
 		keepalive:     handlers.StreamingKeepAliveInterval(&cfg.SDKConfig),
 		mode:          cfg.Codex.LiveMediaRelay.EffectiveMode(),
@@ -109,7 +114,7 @@ func (h *Handler) UpdateConfig(cfg *config.Config) {
 	}
 	h.runtime.Store(runtime)
 	h.gate.update(cfg.Codex.LiveEnabled)
-	h.sessionGate.update(cfg.Multimedia.LiveSessions)
+	h.updateProjectGates(cfg.Multimedia)
 }
 
 // Close rejects new work and cancels all process-owned realtime sessions.
@@ -124,11 +129,12 @@ func (h *Handler) Close() {
 	}
 	h.closed = true
 	h.gate.update(false)
-	h.sessionGate.update(false)
+	h.updateProjectGates(config.MultimediaConfig{})
 	h.shutdown()
 	h.updateMu.Unlock()
 	h.calls.close()
 	h.liveSessions.close()
+	h.realtimeCalls.close()
 	h.directProjects.close()
 	h.clientSecrets.close()
 	h.mediaLimiter.close()

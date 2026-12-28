@@ -400,7 +400,7 @@ func (h *BaseAPIHandler) getRequestDetails(ctx context.Context, modelName string
 	onlyRealtime, _, _ := catalog.RealtimeRoute(baseModel)
 	if target != nil {
 		if upstream, _ := catalog.ClientRoute(target.ID, baseModel); upstream != "" {
-			onlyRealtime = registry.IsCodexRealtimeModel(upstream)
+			onlyRealtime = registry.IsNativeAudioModel(upstream)
 		}
 	}
 	if onlyRealtime {

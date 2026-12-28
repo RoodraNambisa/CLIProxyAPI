@@ -75,11 +75,16 @@ func configuredChatGPTWebImageModels(cfg *config.Config) []string {
 
 func shouldRefreshCodexRegistrations(previousCfg, nextCfg *config.Config) bool {
 	return codexLiveEnabled(previousCfg) != codexLiveEnabled(nextCfg) ||
-		projectLiveEnabled(previousCfg) != projectLiveEnabled(nextCfg) ||
+		projectCatalogFlags(previousCfg) != projectCatalogFlags(nextCfg) ||
 		shouldRefreshCodexImageOrCustomModels(previousCfg, nextCfg)
 }
 
-func projectLiveEnabled(cfg *config.Config) bool { return cfg != nil && cfg.Multimedia.LiveSessions }
+func projectCatalogFlags(cfg *config.Config) [3]bool {
+	if cfg == nil {
+		return [3]bool{}
+	}
+	return [3]bool{cfg.Multimedia.LiveSessions, cfg.Multimedia.Realtime, cfg.Multimedia.Audio}
+}
 
 func shouldRefreshCodexImageOrCustomModels(previousCfg, nextCfg *config.Config) bool {
 	if configuredImagesImageModel(previousCfg) != configuredImagesImageModel(nextCfg) {

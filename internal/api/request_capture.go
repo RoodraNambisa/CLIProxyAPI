@@ -25,7 +25,7 @@ func (s *Server) captureMiddleware() gin.HandlerFunc {
 		}
 		store := s.mgmt.CaptureStore()
 		session := store.Active()
-		if session == nil || c.Request.Method != http.MethodPost {
+		if session == nil || c.Request.Method != http.MethodPost || c.FullPath() == "/v1/audio/speech" && (c.Request.Header.Get("X-CPA-Media-Channel") != "" || c.Request.URL.Query().Has("cpa_channel")) {
 			c.Next()
 			return
 		}

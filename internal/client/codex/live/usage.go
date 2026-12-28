@@ -30,6 +30,7 @@ type sessionUsage struct {
 	base           usage.Record
 	delegation     string
 	project, video bool
+	realtime       bool
 	dataChannel    bool
 	rtc            webRTCUsage
 	dual           atomic.Bool
@@ -87,7 +88,14 @@ func (s *sessionUsage) observe(data []byte) {
 		return
 	}
 	if s.speech != nil {
-		s.speech.observe(data)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !s.finished {
+			s.speech.observe(data)
+			if s.speech.final {
+				s.closed.Store(true)
+			}
+		}
 		return
 	}
 	if e, ok := parseUsageEvent(data); ok {
@@ -282,8 +290,8 @@ func (s *sessionUsage) finish() {
 	if s.speech != nil {
 		r := s.base
 		r.Media = s.speech.media()
+		r.Media.Project = s.project
 		s.publish(r, now)
-		s.speech = nil
 	}
 	if !s.primary && s.duration != (liveDuration{}) {
 		s.settleDuration(now, false)
@@ -303,7 +311,7 @@ func (s *sessionUsage) finish() {
 	if !s.primary {
 		r := s.base
 		kind := "live"
-		if !s.project && r.UpstreamTransport == usage.TransportWebSocket {
+		if s.realtime || !s.project && r.UpstreamTransport == usage.TransportWebSocket {
 			kind = "realtime"
 		}
 		r.Media = &usage.MediaUsage{Kind: kind, Status: "unknown", Project: s.project}

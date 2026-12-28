@@ -15,7 +15,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/pion/sdp/v3"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
@@ -223,7 +222,7 @@ func (h *Handler) exchangeLive(c *gin.Context, ctx context.Context, session *pro
 			return h.directProjects.put(detached, callSessionLifetime)
 		})
 	} else {
-		registered, err = h.commitLiveSession(admission, call, media, reservation)
+		registered, err = commitProjectCall(h.liveSessions, admission, call, media, reservation)
 	}
 	if err != nil {
 		call.control.stop()
@@ -249,7 +248,7 @@ func (h *Handler) exchangeLive(c *gin.Context, ctx context.Context, session *pro
 
 // Use a separate store so legacy sideband and hangup cannot reach public
 // sessions. Only a successful commit transfers cleanup to the store.
-func (h *Handler) commitLiveSession(admission *liveAdmission, call *liveCall, media *pionMediaSession, reservation *callReservation) (*liveCall, error) {
+func commitProjectCall(store *callStore, admission *liveAdmission, call *liveCall, media *pionMediaSession, reservation *callReservation) (*liveCall, error) {
 	if media != nil {
 		call.onClose = func() { _ = media.Close() }
 	}
@@ -263,7 +262,7 @@ func (h *Handler) commitLiveSession(admission *liveAdmission, call *liveCall, me
 		return nil, err
 	}
 	if media != nil {
-		media.SetCloseHandler(func(error) { h.liveSessions.remove(call) })
+		media.SetCloseHandler(func(error) { store.remove(call) })
 	}
 	return call, nil
 }
@@ -274,6 +273,10 @@ func liveSessionKey(id string) string {
 }
 
 func liveSessionURL(base string) (string, bool) {
+	return projectURL(base, "/live/sessions")
+}
+
+func projectURL(base, path string) (string, bool) {
 	u, err := url.Parse(strings.TrimSpace(base))
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || (u.Scheme != "https" && u.Scheme != "http") {
 		return "", false
@@ -286,7 +289,7 @@ func liveSessionURL(base string) (string, bool) {
 			u.Path = "/v1"
 		}
 	}
-	return strings.TrimRight(u.String(), "/") + "/live/sessions", true
+	return strings.TrimRight(u.String(), "/") + path, true
 }
 
 // Prepare with the selected executor, then use its normal proxy transport
@@ -303,18 +306,12 @@ func (h *Handler) sendLiveOffer(ctx, setup context.Context, proxyURL, target str
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	cfg := &config.Config{SDKConfig: config.SDKConfig{ProxyURL: proxyURL}}
-	client := helps.NewProxyAwareHTTPClient(lease.Context(), cfg, selected, 0)
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	if ctx.Err() != nil || requestCtx.Err() != nil || lease.CommitUpstream() != nil {
+	if ctx.Err() != nil {
 		return nil, http.StatusServiceUnavailable
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		if requestCtx.Err() == nil {
-			_ = h.manager.ReportProxyFailure(requestCtx, selected, err)
-		}
-		return nil, http.StatusBadGateway
+	resp, status := h.dispatchProjectHTTP(req, proxyURL, lease, selected)
+	if resp == nil {
+		return nil, status
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 && resp.StatusCode <= 599 {

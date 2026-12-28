@@ -179,3 +179,30 @@ func TestCodexLiveProjectTogglePreservesTextCooldown(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexProjectRealtimeAndAudioSwitches(t *testing.T) {
+	id := t.Name()
+	base := "https://fixture.invalid/v1"
+	a := &coreauth.Auth{ID: id, Provider: "codex", Status: coreauth.StatusActive, Attributes: map[string]string{"config_id": id, "config_kind": "codex", "api_key": "synthetic", "base_url": base}}
+	key := config.CodexKey{APIKey: "synthetic", BaseURL: base, Models: []config.CodexModel{{Name: "gpt-realtime-2.1"}, {Name: "gpt-4o-mini-tts"}, {Name: "gpt-transcribe"}, {Name: "text-model"}, {Name: "gpt-live-1.2-codex"}}}
+	key.CredentialID = id
+	reg := registry.GetGlobalRegistry()
+	t.Cleanup(func() { reg.UnregisterClient(id) })
+	service := &Service{coreManager: coreauth.NewManager(nil, nil, nil)}
+	for _, values := range [][2]bool{{false, false}, {true, false}, {true, true}, {false, true}, {false, false}} {
+		cfg := &config.Config{CodexKey: []config.CodexKey{key}}
+		cfg.Multimedia.Realtime = values[0]
+		cfg.Multimedia.Audio = values[1]
+		cfg.IndexAPICredentials()
+		if service.cfg != nil && !shouldRefreshCodexRegistrations(service.cfg, cfg) {
+			t.Fatal("stale registration")
+		}
+		service.cfg = cfg
+		service.registerModelsForAuthPreservingState(a)
+		for model, want := range map[string]bool{"gpt-realtime-2.1": values[0], "gpt-4o-mini-tts": values[1], "gpt-transcribe": values[0] || values[1], "text-model": true, "gpt-live-1.2-codex": false} {
+			if reg.ClientSupportsModel(id, model) != want || reg.ClientUsesRealtime(id, model) != (want && model != "text-model") {
+				t.Errorf("unexpected catalog %v %s", values, model)
+			}
+		}
+	}
+}

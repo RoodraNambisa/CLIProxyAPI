@@ -1,7 +1,7 @@
 package config
 
 // UsageMediaPricesAsOf is the date of the built-in media price snapshot.
-const UsageMediaPricesAsOf = "2026-12-19"
+const UsageMediaPricesAsOf = "2026-12-28"
 
 // UsageMediaPrice holds Standard rates for one image, realtime, speech, or live model.
 // Reference marks a CPA alias that uses a related model's published rates.
@@ -18,6 +18,8 @@ type UsageMediaPrice struct {
 	AudioInput  float64 `json:"audio_input"`
 	CachedAudio float64 `json:"cached_audio"`
 	AudioOutput float64 `json:"audio_output"`
+	// Legacy speech synthesis uses USD per million input characters.
+	CharacterInput float64 `json:"character_input,omitempty"`
 
 	// Live and speech rates are USD per minute, billed per second. Video includes Active.
 	Active  float64 `json:"active"`
@@ -102,14 +104,26 @@ func DefaultUsageMediaPrices() map[string]UsageMediaPrice {
 		"gpt-realtime-2.1":             realtime2,
 		"gpt-realtime-2.1-mini":        realtimeMini,
 
-		"gpt-live-transcribe":    {Kind: "speech", Active: 0.017},
-		"gpt-realtime-whisper":   {Kind: "speech", Active: 0.017},
-		"gpt-realtime-translate": {Kind: "speech", Active: 0.034},
-		"gpt-live-1":             live,
-		"gpt-live-1.1":           live,
-		"gpt-live-1.2":           live12,
-		"gpt-live-1-codex":       codexLive(live),
-		"gpt-live-1.1-codex":     codexLive(live),
-		"gpt-live-1.2-codex":     codexLive(live12),
+		"gpt-transcribe":                    {Kind: "speech", Active: 0.0045},
+		"whisper-1":                         {Kind: "speech", Active: 0.006},
+		"gpt-4o-transcribe":                 {Kind: "audio", AudioInput: 6, TextInput: 2.5, TextOutput: 10},
+		"gpt-4o-transcribe-diarize":         {Kind: "audio", AudioInput: 6, TextInput: 2.5, TextOutput: 10},
+		"gpt-4o-mini-transcribe":            {Kind: "audio", AudioInput: 3, TextInput: 1.25, TextOutput: 5},
+		"gpt-4o-mini-transcribe-2025-12-15": {Kind: "audio", AudioInput: 3, TextInput: 1.25, TextOutput: 5},
+		"gpt-4o-mini-transcribe-2025-03-20": {Kind: "audio", AudioInput: 3, TextInput: 1.25, TextOutput: 5},
+		"tts-1":                             {Kind: "audio", CharacterInput: 15},
+		"tts-1-hd":                          {Kind: "audio", CharacterInput: 30},
+		"gpt-4o-mini-tts":                   {Kind: "audio", TextInput: 0.6, AudioOutput: 12},
+		"gpt-4o-mini-tts-2025-03-20":        {Kind: "audio", TextInput: 0.6, AudioOutput: 12},
+		"gpt-4o-mini-tts-2025-12-15":        {Kind: "audio", TextInput: 0.6, AudioOutput: 12},
+		"gpt-live-transcribe":               {Kind: "speech", Active: 0.017},
+		"gpt-realtime-whisper":              {Kind: "speech", Active: 0.017},
+		"gpt-realtime-translate":            {Kind: "speech", Active: 0.034},
+		"gpt-live-1":                        live,
+		"gpt-live-1.1":                      live,
+		"gpt-live-1.2":                      live12,
+		"gpt-live-1-codex":                  codexLive(live),
+		"gpt-live-1.1-codex":                codexLive(live),
+		"gpt-live-1.2-codex":                codexLive(live12),
 	}
 }

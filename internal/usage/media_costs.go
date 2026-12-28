@@ -70,7 +70,7 @@ func (d *RequestDetail) normalizeMedia(model, provider string) {
 		m.Kind = "realtime"
 	}
 	switch m.Kind {
-	case "image", "live", "realtime", "speech":
+	case "image", "live", "realtime", "speech", "audio":
 	default:
 		d.Media = nil
 		return
@@ -79,6 +79,9 @@ func (d *RequestDetail) normalizeMedia(model, provider string) {
 	case mediaReported, mediaPartial, mediaEstimated, mediaUnknown:
 	default:
 		m.Status = mediaUnknown
+	}
+	if m.Kind != "audio" || m.InputCharacters < 0 || m.InputCharacters > 1<<20 {
+		m.InputCharacters = 0
 	}
 	if !validDuration(m.Seconds) || !validDuration(m.VideoSeconds) || !validDuration(m.ActiveSeconds) || !validDuration(m.StandbySeconds) {
 		*m = coreusage.MediaUsage{Kind: m.Kind, Status: mediaUnknown}
@@ -99,19 +102,20 @@ func validDuration(s float64) bool { return s >= 0 && s <= float64(math.MaxInt64
 // Only sufficient statistics survive eviction. No rates, frames, transcripts,
 // or per-event IDs are retained. Text-only workloads keep a nil pointer.
 type mediaTotals struct {
-	Text      billingBases `json:"text,omitzero"`
-	Image     billingBases `json:"image,omitzero"`
-	Audio     billingBases `json:"audio,omitzero"`
-	ActiveMS  int64        `json:"active_ms,omitempty"`
-	StandbyMS int64        `json:"standby_ms,omitempty"`
-	VideoMS   int64        `json:"video_ms,omitempty"`
-	MinimumMS int64        `json:"minimum_ms,omitempty"`
-	Timed     int64        `json:"timed,omitempty"`
-	Measured  int64        `json:"measured,omitempty"`
-	Requests  int64        `json:"requests,omitempty"`
-	Estimated int64        `json:"estimated,omitempty"`
-	Partial   int64        `json:"partial,omitempty"`
-	Unknown   int64        `json:"unknown,omitempty"`
+	Characters int64        `json:"input_characters,omitempty"`
+	Text       billingBases `json:"text,omitzero"`
+	Image      billingBases `json:"image,omitzero"`
+	Audio      billingBases `json:"audio,omitzero"`
+	ActiveMS   int64        `json:"active_ms,omitempty"`
+	StandbyMS  int64        `json:"standby_ms,omitempty"`
+	VideoMS    int64        `json:"video_ms,omitempty"`
+	MinimumMS  int64        `json:"minimum_ms,omitempty"`
+	Timed      int64        `json:"timed,omitempty"`
+	Measured   int64        `json:"measured,omitempty"`
+	Requests   int64        `json:"requests,omitempty"`
+	Estimated  int64        `json:"estimated,omitempty"`
+	Partial    int64        `json:"partial,omitempty"`
+	Unknown    int64        `json:"unknown,omitempty"`
 	// EmptyRequests are request rows with neither tokens nor usable time.
 	// They must be excluded even under a custom flat per-token price.
 	EmptyRequests int64 `json:"empty_requests,omitempty"`
@@ -134,7 +138,7 @@ func (m *mediaTotals) valid(rows, requests, tokens int64) bool {
 	if m == nil {
 		return true
 	}
-	if m.Measured < 0 || m.Measured > rows || m.Unknown < 0 || m.Unknown > rows-m.Measured ||
+	if m.Characters < 0 || m.Characters > 0 && m.Measured == 0 || m.Measured < 0 || m.Measured > rows || m.Unknown < 0 || m.Unknown > rows-m.Measured ||
 		m.Requests < 0 || m.Requests > min(m.Measured, requests) || m.Timed < 0 || m.Timed > m.Measured ||
 		m.Estimated < 0 || m.Partial < 0 || m.Partial > m.Measured || m.Estimated > m.Measured-m.Partial ||
 		m.EmptyRequests < 0 || m.EmptyRequests > min(m.Unknown, requests-m.Requests) ||
@@ -172,6 +176,7 @@ func mergeMedia(dst **mediaTotals, src *mediaTotals, remove bool) {
 		d.Audio = d.Audio.plus(src.Audio)
 		d.Image = d.Image.plus(src.Image)
 	}
+	d.Characters = add(d.Characters, src.Characters)
 	d.ActiveMS = add(d.ActiveMS, src.ActiveMS)
 	d.StandbyMS = add(d.StandbyMS, src.StandbyMS)
 	d.VideoMS = add(d.VideoMS, src.VideoMS)
@@ -213,6 +218,8 @@ func mediaEvidence(d *RequestDetail) mediaTotals {
 	}
 	partial := m.Status == mediaPartial
 	switch {
+	case m.Kind == "audio" && m.InputCharacters > 0:
+		t.Characters = m.InputCharacters
 	case m.Kind == "live" || m.Kind == "speech" || (m.Kind == "realtime" && d.Tokens.TotalTokens == 0 && (m.Seconds > 0 || m.ActiveSeconds > 0)):
 		t.Timed = 1
 		seconds, active, standby, video := m.Seconds, m.ActiveSeconds, m.StandbySeconds, m.VideoSeconds
@@ -402,7 +409,15 @@ func (a *costAggregateStats) project(model string, p ModelPrice) costProjection 
 	c.status = mediaReported
 	var amount float64
 	var missing bool
-	if r.Kind == "live" || r.Kind == "speech" {
+	if r.CharacterInput > 0 {
+		if m.Characters == 0 {
+			return costProjection{status: mediaUnknown}
+		}
+		c.requests = boundedCount(m.Requests, a.TotalRequests)
+		c.tokens = 0
+		c.status = mediaEstimated
+		amount = float64(m.Characters) * r.CharacterInput
+	} else if r.Kind == "live" || r.Kind == "speech" {
 		if m.Timed == 0 {
 			return costProjection{status: mediaUnknown}
 		}
@@ -445,7 +460,7 @@ func (a *costAggregateStats) project(model string, p ModelPrice) costProjection 
 	if missing && amount == 0 {
 		return costProjection{status: mediaUnknown}
 	}
-	if missing || m.Partial > 0 || m.Unknown > 0 || c.tokens < a.TotalTokens || c.requests < a.TotalRequests {
+	if missing || m.Partial > 0 || m.Unknown > 0 || (r.Kind != "speech" && r.Kind != "live" && r.CharacterInput == 0 && c.tokens < a.TotalTokens) || c.requests < a.TotalRequests {
 		c.status = mediaPartial
 	} else if m.Estimated > 0 || r.Reference {
 		c.status = mediaEstimated

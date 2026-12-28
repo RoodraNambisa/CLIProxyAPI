@@ -15,6 +15,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	log "github.com/sirupsen/logrus"
 )
@@ -87,6 +88,9 @@ type configResponse struct {
 
 	ProjectLiveWebsocketSupported bool                               `json:"project-live-websocket-supported,omitempty"`
 	CodexAPILiveSessionsSupported bool                               `json:"codex-api-live-sessions-supported,omitempty"`
+	ProjectMediaModels            []registry.ProjectMediaCapability  `json:"project-media-models,omitempty"`
+	ProjectLiveModels             []string                           `json:"project-live-models,omitempty"`
+	ProjectLiveExtensions         []string                           `json:"project-live-extensions,omitempty"`
 	CodexRealtimeModels           []registry.CodexRealtimeCapability `json:"codex-realtime-models,omitempty"`
 	CodexImageModelDefaults       codexImageModelDefaults            `json:"codex-image-model-defaults"`
 	ObservabilityDefaults         config.ObservabilitySettings       `json:"observability-defaults"`
@@ -114,18 +118,26 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	}
 	snapshot.UsageStatisticsMemoryMaxDetails, snapshot.UsageStatisticsMemoryRetentionDays = cfg.UsageMemoryLimits()
 	snapshot.UsageStatisticsPersistenceEnabled = new(cfg.UsageStatisticsPersistence())
+	var projectModels []registry.ProjectMediaCapability
+	var liveModels, liveExtensions []string
 	var realtimeModels []registry.CodexRealtimeCapability
 	var columnLimit int
 	role := "proxy"
 	if h.sentinelOnly {
 		role = "sentinel-solver"
 	} else {
+		projectModels = registry.ProjectMediaCapabilities()
+		liveModels = []string{coreauth.OpenAILiveVoiceModel, coreauth.OpenAILiveModel}
+		liveExtensions = []string{"attach"}
 		realtimeModels = registry.CodexRealtimeCapabilities()
 		columnLimit = config.MaxUsageDetailColumns
 	}
 	manager := h.routingSnapshot().manager
 	imageDefaults := config.ImagesConfig{}
 	c.JSON(200, &configResponse{
+		ProjectMediaModels:            projectModels,
+		ProjectLiveModels:             liveModels,
+		ProjectLiveExtensions:         liveExtensions,
 		CodexRealtimeModels:           realtimeModels,
 		ProjectLiveWebsocketSupported: !h.sentinelOnly,
 		CodexAPILiveSessionsSupported: !h.sentinelOnly,

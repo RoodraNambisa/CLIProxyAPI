@@ -212,10 +212,10 @@ func (s *Service) codexRegistrationModels(a *coreauth.Auth, authKind string, exc
 		}
 	}
 	if authKind == "apikey" {
-		// Project Live accepts only the canonical name. Do not advertise
+		// Project media accepts only the canonical name. Do not advertise
 		// controls for OAuth or unconfigured realtime transports on API keys.
 		models = slices.DeleteFunc(models, func(model *ModelInfo) bool {
-			if model == nil || !registry.IsCodexRealtimeModel(modelInfoUpstreamID(model)) {
+			if model == nil || !registry.IsNativeAudioModel(modelInfoUpstreamID(model)) {
 				return false
 			}
 			return model.ID != modelInfoUpstreamID(model) || !coreauth.CodexProjectModelEnabled(s.cfg, a, model.ID)
@@ -363,7 +363,7 @@ func (s *Service) registerRoutingCatalog(a *coreauth.Auth, provider string, mode
 		// The project session envelope has no prefix field. Never expose a
 		// generated prefixed route that the project endpoint cannot accept.
 		visible = slices.DeleteFunc(visible, func(model *ModelInfo) bool {
-			return model != nil && coreauth.IsProjectLiveModel(model.UpstreamID) && model.ID != model.UpstreamID
+			return model != nil && registry.IsNativeAudioModel(model.UpstreamID) && model.ID != model.UpstreamID
 		})
 	}
 	if len(allowed) == len(models) {

@@ -21,7 +21,7 @@ func realtimeSource(info *ModelInfo) CodexRealtimeCapability {
 func realtimeContribution(info *ModelInfo) (c realtimeRoutes) {
 	if info != nil {
 		model := realtimeSource(info)
-		if model.ID != "" || info.Type == CodexRealtimeModelType {
+		if model.ID != "" || info.Type == CodexRealtimeModelType || ProjectMediaModel(info.UpstreamID).Audio() || (info.UpstreamID == "" && ProjectMediaModel(info.ID).Audio()) {
 			c.total = 1
 		}
 		if model.WebRTC {
@@ -56,9 +56,10 @@ func (r *ModelRegistry) replaceRealtimeLocked(id string, old, next *ModelInfo) {
 // RealtimeRoute reports the union before per-client authorization. A missing
 // registration only gives protocol guidance. It never grants access.
 func (r *ModelRegistry) RealtimeRoute(id string) (onlyRealtime, webRTC, direct bool) {
-	model := CodexRealtimeModel(id[strings.LastIndexByte(id, '/')+1:])
+	bare := id[strings.LastIndexByte(id, '/')+1:]
+	model := CodexRealtimeModel(bare)
 	if _, hasAudio := r.realtime.Load(id); !hasAudio && model.ID == "" {
-		return false, false, false
+		return ProjectMediaModel(bare).Audio(), false, false
 	}
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()

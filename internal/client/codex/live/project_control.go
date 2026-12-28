@@ -18,10 +18,14 @@ import (
 // it. An attach is always subordinate to that ownership and is never a start.
 type projectCall struct {
 	primary           bool
+	realtime          *realtimeSelection
 	model, delegation string
 }
 
 func (p *projectCall) allows(data []byte) bool {
+	if p != nil && p.realtime != nil {
+		return p.realtime.allows(data, nil)
+	}
 	return p != nil && validProjectCommand(data, p.delegation)
 }
 
@@ -116,8 +120,16 @@ func (h *Handler) HandleProjectAttach(c *gin.Context) {
 		return
 	}
 	defer release()
+	h.serveProjectControl(c, ctx, runtime, admission, call, h.liveControlTarget(call.lease, id, runtime.mediaProxyURL))
+}
+func (h *Handler) projectCallAllowed(c *gin.Context, ctx context.Context, call *liveCall) bool {
 	selected := call.lease.CloneAuth()
-	if call.project == nil || !handlers.ExecutionProviderAllowedForGin(c, selected.ExecutionProvider()) || !h.manager.ClientAPIKeyAllowsCredential(ctx, selected) || !h.manager.ProjectMediaAllowed(ctx, call.lease, call.project.model, call.project.delegation) {
+	return call.project != nil && handlers.ExecutionProviderAllowedForGin(c, selected.ExecutionProvider()) && h.manager.ClientAPIKeyAllowsCredential(ctx, selected) && h.manager.ProjectMediaAllowed(ctx, call.lease, call.project.model, call.project.delegation)
+}
+
+func (h *Handler) serveProjectControl(c *gin.Context, ctx context.Context, runtime *handlerRuntime, admission *liveAdmission, call *liveCall, target controlTarget) {
+	fail := func(status int, code, message string) { liveSessionError(c, admission.ctx, status, code, message) }
+	if !h.projectCallAllowed(c, ctx, call) {
 		fail(403, "project_not_allowed", "Project access is no longer available")
 		return
 	}
@@ -137,7 +149,7 @@ func (h *Handler) HandleProjectAttach(c *gin.Context) {
 	}
 	dialCtx, stopDial := context.WithCancel(ctx)
 	stopAdmission := context.AfterFunc(admission.ctx, stopDial)
-	link, status := h.liveControlTarget(call.lease, id, runtime.mediaProxyURL).open(dialCtx, false)
+	link, status := target.open(dialCtx, false)
 	stopAdmission()
 	stopDial()
 	if link == nil {

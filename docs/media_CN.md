@@ -10,6 +10,8 @@
 | Codex OAuth 直连 Realtime WebSocket | `GET /v1/realtime?model=gpt-realtime-2.1`，升级到 WebSocket | 启用 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
 | 实时转写 | `GET /v1/realtime?intent=transcription`，升级到 WebSocket | 开启 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
 | 实时翻译 | `GET /v1/realtime/translations?model=gpt-realtime-translate`，升级到 WebSocket | 同上 |
+| 项目 Realtime 语音、实时转写和翻译 | [选择项目渠道](#项目-realtime-与文件音频)后使用 `/v1/realtime` 及其子路径 | `multimedia.realtime` 和显式声明的项目模型 |
+| 录音转写、翻译和朗读 | `/v1/audio/transcriptions`、`/v1/audio/translations`、`/v1/audio/speech` | 项目音频开关和配置的模型，朗读还须显式选项目渠道 |
 | 项目端双向语音和事件 | `GET /v1/live/sessions`，升级到 WebSocket | 声明了 `gpt-live-1.1` 或 `gpt-live-1.2` 的项目渠道（视频用 1.2） |
 | 项目端实时语音和单路视频上行 | `POST /v1/live/sessions` | 声明了 `gpt-live-1.1` 或 `gpt-live-1.2` 的项目渠道（视频用 1.2） |
 
@@ -17,7 +19,7 @@
 
 ## 开关
 
-在「配置面板 → Codex → 实时会话与短视频」按需开启。两个实时开关按上游凭证类型划分。Codex OAuth 和项目 API Key 均可使用 `gpt-live-1.2`，各自独立启用，两条 WebRTC 路径共用媒体中继。直接 WebSocket 无需中继。配置可热更新，修改中继参数只作用于新会话。
+在「配置面板 → Codex → 实时会话与短视频」按需开启。按上游凭证类型和协议分别开启。Codex OAuth 和项目 API Key 均可使用 `gpt-live-1.2`，各自独立启用，两条 WebRTC 路径共用媒体中继。直接 WebSocket 无需中继。配置可热更新，修改中继参数只作用于新会话。
 
 Codex 客户端用 API Key 登录 CPA 时，密钥用于访问 CPA。普通 Responses 请求由 CPA 调度到合适的账号或渠道。「Codex API」渠道的 `websockets` 控制 Responses WebSocket，不能据此推断上游支持实时语音。项目 Live 的开关是 `multimedia.live-sessions`，默认关闭。
 
@@ -25,6 +27,9 @@ Codex 客户端用 API Key 登录 CPA 时，密钥用于访问 CPA。普通 Resp
 multimedia:
   codex-video: false
   live-sessions: false
+  realtime: false
+  realtime-client-secrets: false
+  audio: false
 codex:
   live-enabled: false
   live-media-relay:
@@ -39,8 +44,8 @@ codex:
 
 | `codex.live-media-relay.mode` | Codex OAuth | 项目 API Key |
 | --- | --- | --- |
-| `direct` 直连 | 客户端直接与上游传输媒体，可自行通过 CPA 加入控制连接 | CPA 只处理信令 |
-| `auto` 自动 | 优先直连，CPA 主动接收上游用量。控制通道不可用时按下述条件尝试中继 | 建连时就选中继，只提交一次计费请求 |
+| `direct` 直连 | 客户端直接与上游传输媒体，可自行通过 CPA 加入控制连接 | 媒体直连，支持控制的会话可手动附加 |
+| `auto` 自动 | 优先直连，CPA 主动接收上游用量。控制通道不可用时按下述条件尝试中继 | 支持控制的渠道优先直连，其余预选中继。每次只提交一份 SDP |
 | `relay` 中继 | CPA 转发媒体和事件 | CPA 转发媒体和已协商的事件通道 |
 
 显式模式优先。未填、留空或为 `null` 时沿用旧字段 `enabled`，值为 `true` 时使用中继，其余情况默认直连。其他模式值会导致配置校验失败。旧服务不认识 `mode`，使用前请确认面板显示三个选项。切换版本前核对旧字段的取值。
@@ -162,7 +167,7 @@ jq -n --arg id "$file_id" '{
 
 ### 实时转写与翻译
 
-这两个专用入口使用 CPA 调用密钥和 Codex OAuth，支持 WebSocket。请勿携带 `call_id` 或 WebRTC 临时密钥。模型可用范围以凭证实际注册的名称为准。
+未选择项目渠道时，这两个专用入口使用 CPA 调用密钥和 Codex OAuth，支持 WebSocket。请勿携带 `call_id` 或 WebRTC 临时密钥。模型可用范围以凭证实际注册的名称为准。
 
 - [转写](https://developers.openai.com/api/docs/guides/realtime-transcription)连接 `/v1/realtime?intent=transcription`。收到 `session.created` 后发送下面的更新，等待 `session.updated` 后再用 `input_audio_buffer.append` 发送音频。关闭自动分段时用 `input_audio_buffer.commit` 提交。可将示例模型换成 `gpt-realtime-whisper`。只开放特定模型或使用前缀时，在握手地址追加 `&model=模型名` 以便选取凭证。未指定时按 `gpt-live-transcribe` 选择凭证，第一次更新可指定该凭证同时支持的另一个转写模型。绑定后切换模型需新建连接。
 
@@ -171,6 +176,41 @@ jq -n --arg id "$file_id" '{
 ```
 
 - [翻译](https://developers.openai.com/api/docs/guides/realtime-translation)连接 `/v1/realtime/translations?model=gpt-realtime-translate`。通过 `session.update` 设置 `session.audio.output.language`，例如 `es`。使用 `session.input_audio_buffer.append` 发送 Base64 编码的 24 kHz 单声道 PCM16 音频。结束时发送 `session.close`，等待 `session.closed`。
+
+## 项目 Realtime 与文件音频
+
+将项目 API Key 放在 OpenAI 兼容或 Codex API 渠道。Base URL 指向 API 根目录，例如 `https://api.openai.com/v1`。在有效的模型列表中填写原名，别名留空或与原名相同。启用相应的 `multimedia` 开关后，用 CPA 的调用密钥访问。项目请求会消耗所选渠道的用量，拒绝或失败时不会改用 OAuth 或另一个项目。
+
+共用入口须带 `X-CPA-Media-Channel: project`。WebSocket 客户端也可改用查询参数 `cpa_channel=project`，两者只选一个。这个标记由 CPA 消费。不要在 URL 中传入项目密钥。未指定时，语音与实时转写使用原有 Codex OAuth 路由，`/v1/audio/speech` 继续使用 Grok。仅供项目使用的独立路径可以省略标记。
+
+### Realtime 会话
+
+启用 `multimedia.realtime`。同一通话的创建、控制和挂断使用相同的 CPA 调用密钥、项目选择标记和 CPA 实例。控制连接断开后可以用原 ID 重连，重新提交 SDP 可能产生新费用。
+
+| 用途 | 客户端请求 | 会话配置 |
+| --- | --- | --- |
+| 语音 WebSocket | `GET /v1/realtime?model=gpt-realtime-2.1` | 建连后按 [Realtime 协议](https://developers.openai.com/api/docs/guides/realtime)发送音频和事件 |
+| 实时转写 | `GET /v1/realtime?intent=transcription&model=gpt-transcribe` | 上游握手保留 `intent=transcription`，用 `session.update` 设置同名输入转写模型。省略模型时以 `gpt-live-transcribe` 选择项目 |
+| 实时翻译 | `GET /v1/realtime/translations?model=gpt-realtime-translate` | 用 `session.update` 设置输出语言 |
+| WebRTC 语音或转写 | `POST /v1/realtime/calls` | multipart 中的 `sdp` 为音频提议，`session` 为 JSON 字符串。语音使用 `{"type":"realtime","model":"gpt-realtime-2.1"}`，转写使用上文示例里的 `session` 对象 |
+| WebRTC 翻译 | `POST /v1/realtime/translations/calls` | 同样的两个字段，`session` 可用 `{"model":"gpt-realtime-translate","audio":{"output":{"language":"es"}}}` |
+| 附加控制 | `GET /v1/realtime?call_id={id}` | 使用 [WebSocket 控制连接](https://developers.openai.com/api/docs/guides/voice-server-controls?api=realtime)，从返回的 `Location` 获取 ID |
+| 挂断 | `POST /v1/realtime/calls/{id}/hangup` | 发送空请求体 |
+
+语音通话使用上游的 [WebRTC calls 接口](https://developers.openai.com/api/reference/resources/realtime/subresources/calls/methods/create)。[转写](https://developers.openai.com/api/docs/guides/realtime-transcription)和[翻译](https://developers.openai.com/api/docs/guides/realtime-translation)由 CPA 在同一项目申请短时凭证后提交原始音频 SDP，不向调用方返回内部凭证。若上游未给出通话 ID，不能通过 CPA 附加控制或请求挂断，需在客户端关闭媒体连接。自动模式对专用转写、翻译优先使用中继。未收到用量事件时金额未知，不把信令耗时当作音频时长。
+
+只有需要浏览器直接与提供商通信时才另行开启 `multimedia.realtime-client-secrets`。`POST /v1/realtime/client_secrets` 必须明确选择项目，`POST /v1/realtime/translations/client_secrets` 仅供项目使用。请求中传入 `session`，可选 `expires_after.seconds` 为 10 至 7200。上游的[临时密钥](https://developers.openai.com/api/reference/resources/realtime/subresources/client_secrets/methods/create)可在过期前用于多次建连，客户端可调整会话选项。只向受信任的调用方开放。直接发往提供商的请求不经过 CPA，无法由其限制后续模型选择、统计消耗或挂断。默认的 CPA 本地临时密钥只能用于相应的 OAuth 入口。
+
+### 文件音频
+
+开启 `multimedia.audio`。用未压缩的 multipart 提交 `file`、`model` 及其他音频选项，单文件最多 25 MiB。CPA 在权限受限的临时文件中整理一次请求，向上游发送通用文件名和原格式扩展名，结束后释放。请为并发上传预留临时空间。
+
+```sh
+curl --fail-with-body "$base/audio/transcriptions" -H "Authorization: Bearer $CPA_KEY" \
+  -F model=gpt-transcribe -F file=@sample.m4a
+```
+
+[文件转写](https://developers.openai.com/api/docs/guides/speech-to-text)建议选 `gpt-transcribe`。`/v1/audio/translations` 只接受 `whisper-1`，将录音译成英语。`/v1/audio/speech` 使用含 `model`、`voice` 和 `input` 的 JSON，显式选择项目时保留原模型。旧朗读与转写型号有[停用计划](https://developers.openai.com/api/docs/deprecations)，请核对提供商可用性。用量按[模型价格](usage-model-prices_CN.md)计算。
 
 ## 项目 API Key 实时会话
 

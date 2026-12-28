@@ -6,21 +6,47 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
 
+type projectFeature uint8
+
+const (
+	projectLive projectFeature = iota
+	projectRealtime
+	projectSecrets
+	projectFileAudio
+	projectTickets
+	projectArchive
+	projectFeatureCount
+)
+
+func (h *Handler) updateProjectGates(f config.MultimediaConfig) {
+	h.projectGates[projectLive].update(f.LiveSessions)
+	h.projectGates[projectRealtime].update(f.Realtime)
+	h.projectGates[projectSecrets].update(f.Realtime && f.RealtimeClientSecrets)
+	h.projectGates[projectFileAudio].update(f.Audio)
+	h.projectGates[projectTickets].update(f.LiveSessions && f.LiveConnections)
+	h.projectGates[projectArchive].update(f.LiveSessions && f.LiveStorage)
+}
+
 // Both project transports require a CPA caller. Temporary OAuth grants and
 // the separate Codex voice switch never grant access to a project key.
 func (h *Handler) beginProjectSession(c *gin.Context) (*handlerRuntime, *liveAdmission, callOwner) {
+	return h.beginProject(c, projectLive)
+}
+
+func (h *Handler) beginProject(c *gin.Context, feature projectFeature) (*handlerRuntime, *liveAdmission, callOwner) {
 	if h == nil {
 		c.AbortWithStatus(http.StatusNotFound)
 		return nil, nil, callOwner{}
 	}
 	h.updateMu.Lock()
 	runtime := h.runtime.Load()
-	admission, err := h.sessionGate.begin(c.Request.Context())
+	admission, err := h.projectGates[feature].begin(c.Request.Context())
 	h.updateMu.Unlock()
 	if err != nil {
 		if errors.Is(err, errLiveDisabled) {
@@ -33,7 +59,7 @@ func (h *Handler) beginProjectSession(c *gin.Context) (*handlerRuntime, *liveAdm
 	owner, authenticated := requestCallOwner(c)
 	if _, temporary := c.Get(clientSecretContextKey); temporary || !authenticated {
 		admission.close()
-		writeRealtimeError(c, http.StatusUnauthorized, "Live sessions require an authenticated API caller", "authentication_error", "live_auth_required")
+		writeRealtimeError(c, http.StatusUnauthorized, "Project media requires an authenticated API caller", "authentication_error", "live_auth_required")
 		return nil, nil, callOwner{}
 	}
 	return runtime, admission, owner
@@ -72,11 +98,11 @@ func (h *Handler) acquireProjectMedia(c *gin.Context, ctx context.Context, reque
 		Headers() http.Header
 	}
 	if errors.As(err, &cooldown) {
-		return nil, &projectFailure{status: cooldown.LiveCooldownStatusCode(), code: "model_cooldown", message: "All eligible Live credentials are cooling down", retry: cooldown.Headers().Get("Retry-After")}
+		return nil, &projectFailure{status: cooldown.LiveCooldownStatusCode(), code: "model_cooldown", message: "All eligible project credentials are cooling down", retry: cooldown.Headers().Get("Retry-After")}
 	}
 	status := realtimeErrorStatus(err, http.StatusServiceUnavailable)
 	if status == http.StatusTooManyRequests {
-		return nil, &projectFailure{status: status, code: "live_rate_limited", message: "Live session request limit reached"}
+		return nil, &projectFailure{status: status, code: "live_rate_limited", message: "Project media request limit reached"}
 	}
 	return nil, &projectFailure{status: status, code: "live_auth_unavailable", message: "No eligible project API key. Configure this model on an OpenAI-compatible or Codex API channel."}
 }

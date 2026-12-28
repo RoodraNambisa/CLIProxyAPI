@@ -34,6 +34,16 @@ multimedia:
   # by its original name in models.
   # No probe, replay or fallback to Codex OAuth. Actual sessions may be billed.
   live-sessions: false
+  # Optional Live extensions require live-sessions and an authorized project.
+  live-tools: false
+  live-connections: false
+  live-storage: false
+  # Native project Realtime. Use X-CPA-Media-Channel: project on shared routes.
+  realtime: false
+  # Allow direct client access to the provider. CPA cannot meter calls made there.
+  realtime-client-secrets: false
+  # Project file transcription, translation and speech. Grok remains the default for speech.
+  audio: false
 
 # Optional downstream HTTP compression. SSE flushes immediately, regardless of min-bytes.
 # Active encoders are bounded. When busy the server sends uncompressed responses.

@@ -7,8 +7,8 @@ import (
 )
 
 func TestDefaultUsageMediaPrices(t *testing.T) {
-	if UsageMediaPricesAsOf != "2026-12-19" {
-		t.Errorf("UsageMediaPricesAsOf = %q, want 2026-12-19", UsageMediaPricesAsOf)
+	if UsageMediaPricesAsOf != "2026-12-28" {
+		t.Errorf("UsageMediaPricesAsOf = %q, want 2026-12-28", UsageMediaPricesAsOf)
 	}
 
 	prices := DefaultUsageMediaPrices()
@@ -70,6 +70,13 @@ func TestDefaultUsageMediaPrices(t *testing.T) {
 		Kind: "live", Reference: true, Active: 0.05, Standby: 0.02, Video: 0.07,
 	}, "gpt-live-1.2-codex")
 
+	check(UsageMediaPrice{Kind: "speech", Active: 0.0045}, "gpt-transcribe")
+	check(UsageMediaPrice{Kind: "speech", Active: 0.006}, "whisper-1")
+	check(UsageMediaPrice{Kind: "audio", AudioInput: 6, TextInput: 2.50, TextOutput: 10}, "gpt-4o-transcribe", "gpt-4o-transcribe-diarize")
+	check(UsageMediaPrice{Kind: "audio", AudioInput: 3, TextInput: 1.25, TextOutput: 5}, "gpt-4o-mini-transcribe", "gpt-4o-mini-transcribe-2025-03-20", "gpt-4o-mini-transcribe-2025-12-15")
+	check(UsageMediaPrice{Kind: "audio", TextInput: 0.6, AudioOutput: 12}, "gpt-4o-mini-tts", "gpt-4o-mini-tts-2025-03-20", "gpt-4o-mini-tts-2025-12-15")
+	check(UsageMediaPrice{Kind: "audio", CharacterInput: 15}, "tts-1")
+	check(UsageMediaPrice{Kind: "audio", CharacterInput: 30}, "tts-1-hd")
 	check(UsageMediaPrice{Kind: "speech", Active: 0.017}, "gpt-live-transcribe", "gpt-realtime-whisper")
 	check(UsageMediaPrice{Kind: "speech", Active: 0.034}, "gpt-realtime-translate")
 	for id := range prices {

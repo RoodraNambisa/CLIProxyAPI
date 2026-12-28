@@ -37,6 +37,9 @@ func TestMediaCostEvidence(t *testing.T) {
 		status      string
 		micros      int64
 	}{
+		{"speech-characters", "tts-1", RequestDetail{Media: &core.MediaUsage{Kind: "audio", Status: "estimated", InputCharacters: 120}}, mediaEstimated, 1800},
+		{"speech-file", "gpt-transcribe", RequestDetail{Media: &core.MediaUsage{Kind: "speech", Status: "reported", Seconds: 60, Project: true}}, mediaReported, 4500},
+		{"speech-token", "gpt-4o-transcribe", RequestDetail{Tokens: TokenStats{TotalTokens: 36, InputTokens: 30, OutputTokens: 6, ModalityTokens: &core.ModalityTokens{TextInputTokens: new(int64(10)), AudioInputTokens: new(int64(20)), TextOutputTokens: new(int64(6))}}}, mediaReported, 205},
 		{"speech-transcribe", "gpt-live-transcribe", RequestDetail{Media: &core.MediaUsage{Kind: "speech", Status: "reported", Seconds: 4}}, mediaReported, 1133},
 		{"speech-translate", "gpt-realtime-translate", RequestDetail{Media: &core.MediaUsage{Kind: "speech", Status: "estimated", Seconds: 60}}, mediaEstimated, 34000},
 		{"ws-classified", rt, RequestDetail{Tokens: tokens}, mediaReported, 1944},

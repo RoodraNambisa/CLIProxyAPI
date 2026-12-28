@@ -10,6 +10,7 @@ type MediaUsage struct {
 	WebRTCFallback   string  `json:"webrtc_fallback,omitempty"`
 	WebRTCReconnects int     `json:"webrtc_reconnects,omitempty"`
 	WebRTCGap        string  `json:"webrtc_gap,omitempty"`
+	InputCharacters  int64   `json:"input_characters,omitempty"`
 	Kind             string  `json:"kind"`
 	Status           string  `json:"status"`
 	ActiveSeconds    float64 `json:"active_seconds,omitempty"`

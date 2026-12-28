@@ -44,7 +44,7 @@ func RequestLoggingMiddleware(logger logging.RequestLogger, releaseProviders ...
 			c.Next()
 			return
 		}
-		if !shouldLogRequest(path) {
+		if !shouldLogRequest(path) || (path == "/v1/realtime/client_secrets" || path == "/v1/audio/speech") && (c.Request.Header.Get("X-CPA-Media-Channel") != "" || c.Request.URL.Query().Has("cpa_channel")) {
 			c.Next()
 			return
 		}
@@ -281,7 +281,11 @@ func ensureRequestBodyReleaseController(c *gin.Context, cfg config.RequestBodyRe
 // shouldLogRequest determines whether the request should be logged.
 // It skips management and retired control-plane endpoints to avoid leaking secrets.
 func shouldLogRequest(path string) bool {
-	// Never spool raw multipart uploads, their local IDs, or Live SDP.
+	// Do not spool audio uploads, session descriptions, provider grants or connection tickets.
+	if path == "/v1/audio/transcriptions" || path == "/v1/audio/translations" || strings.HasPrefix(path, "/v1/live/connections") ||
+		path == "/v1/realtime/translations/client_secrets" || path == "/v1/realtime/calls" || path == "/v1/realtime/translations/calls" {
+		return false
+	}
 	if path == "/v1/files" || strings.HasPrefix(path, "/v1/files/") || path == "/v1/live/sessions" || strings.HasPrefix(path, "/v1/live/sessions/") {
 		return false
 	}

@@ -74,7 +74,9 @@ func (f *usageFrame) complete(meter *sessionUsage) {
 	if !f.skip {
 		meter.observe(f.data)
 	} else if f.oversize && meter != nil && meter.speech != nil {
+		meter.mu.Lock()
 		meter.speech.partial = true
+		meter.mu.Unlock()
 	}
 	f.oversize = false
 	clear(f.data)

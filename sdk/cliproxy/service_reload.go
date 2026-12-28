@@ -292,7 +292,7 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 func (s *Service) refreshCodexAdmission(ctx context.Context, before, after *config.Config) error {
 	refreshAll := shouldRefreshCodexImageOrCustomModels(before, after)
 	oauthChanged := codexLiveEnabled(before) != codexLiveEnabled(after)
-	projectChanged := projectLiveEnabled(before) != projectLiveEnabled(after)
+	projectChanged := projectCatalogFlags(before) != projectCatalogFlags(after)
 	for _, a := range s.coreManager.AuthsForProviders("codex") {
 		if refreshAll {
 			s.refreshModelRegistrationForAuth(a)

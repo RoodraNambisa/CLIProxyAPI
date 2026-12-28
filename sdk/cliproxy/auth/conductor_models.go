@@ -141,7 +141,7 @@ func (m modelResolver) modelCandidatesForProtocol(auth *Auth, executionRouteMode
 		// must never forward chat or a chat retry to a native audio model.
 		if !projectLive {
 			pool = slices.DeleteFunc(pool, func(id string) bool {
-				return registry.IsCodexRealtimeModel(canonicalModelKey(id))
+				return registry.IsNativeAudioModel(canonicalModelKey(id))
 			})
 		} else if slices.Contains(pool, requestedModel) {
 			return []string{requestedModel}

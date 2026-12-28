@@ -138,7 +138,7 @@ func buildCodexClientModels(models []map[string]any, providersForModel codexClie
 		// A project API channel and OAuth may share a realtime name. Registry
 		// metadata for the last registration must not turn it into a chat model.
 		if (info != nil && info.Type == registry.CodexRealtimeModelType) ||
-			registry.IsCodexRealtimeModel(templateID[strings.LastIndexByte(templateID, '/')+1:]) {
+			registry.IsNativeAudioModel(templateID[strings.LastIndexByte(templateID, '/')+1:]) {
 			continue
 		}
 		imageOnly := info != nil && info.Type == registry.OpenAIImageModelType

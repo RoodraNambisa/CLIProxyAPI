@@ -90,7 +90,9 @@ func (in *transcriptionInput) check(kind int, r io.Reader, meter *sessionUsage) 
 				}
 			}
 			in.bound = true
+			meter.mu.Lock()
 			meter.base.Model = in.model
+			meter.mu.Unlock()
 		}
 	default:
 		return nil, errTranscription

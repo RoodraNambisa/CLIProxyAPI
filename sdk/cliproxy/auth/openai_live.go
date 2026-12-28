@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
@@ -165,7 +166,7 @@ func (r *openAILiveRoute) allows(a *Auth) bool {
 			return false
 		}
 		reg := r.catalog
-		if reg.ClientRealtimeModel(a.ID, r.model).ID != r.model || !reg.ClientModelAvailable(a.ID, r.model) {
+		if source, _ := reg.ClientRoute(a.ID, r.model); source != r.model || !reg.ClientModelAvailable(a.ID, r.model) {
 			return false
 		}
 		if r.delegation == "" {
@@ -175,6 +176,15 @@ func (r *openAILiveRoute) allows(a *Auth) bool {
 		return source == r.delegation && codexProjectDeclares(key, r.delegation)
 	}
 	models := r.models(a)
+	if !IsProjectLiveModel(r.model) {
+		// Media models on dedicated endpoints must be authorized by their exact
+		// wire name, even when another text model shares the same public alias.
+		if !projectModelEnabled(r.cfg, r.model) || !slices.ContainsFunc(models, func(m config.OpenAICompatibilityModel) bool {
+			return m.Name == r.model && (m.Alias == "" || m.Alias == m.Name)
+		}) {
+			return false
+		}
+	}
 	if !slices.ContainsFunc(models, func(model config.OpenAICompatibilityModel) bool {
 		return model.Alias == r.model || model.Alias == "" && model.Name == r.model
 	}) {
@@ -186,7 +196,7 @@ func (r *openAILiveRoute) allows(a *Auth) bool {
 }
 
 func (r *openAILiveRoute) supportsModel(a *Auth, upstream string) bool {
-	if a.Provider == "codex" {
+	if a.Provider == "codex" || !IsProjectLiveModel(r.model) {
 		return upstream == r.model
 	}
 	return slices.Contains(resolveModelAliasPoolFromConfigModels(r.model, r.models(a)), upstream)
@@ -199,7 +209,14 @@ func CodexProjectLiveEnabled(cfg *config.Config, a *Auth) bool {
 }
 
 func projectModelEnabled(cfg *config.Config, model string) bool {
-	return cfg != nil && cfg.Multimedia.LiveSessions && IsProjectLiveModel(model)
+	if cfg == nil {
+		return false
+	}
+	if IsProjectLiveModel(model) {
+		return cfg.Multimedia.LiveSessions
+	}
+	cap := registry.ProjectMediaModel(model)
+	return cfg.Multimedia.Realtime && cap.Realtime != "" || cfg.Multimedia.Audio && cap.Audio()
 }
 
 func CodexProjectModelEnabled(cfg *config.Config, a *Auth, model string) bool {
@@ -288,4 +305,19 @@ func (m *Manager) ProjectMediaAllowed(ctx context.Context, lease *CodexLiveLease
 	}
 	r := openAILiveRoute{catalog: m.models, cfg: cfg, providers: []string{a.ExecutionProvider()}, target: sdkaccess.CredentialTargetAuthID(ctx), model: model, delegation: delegation}
 	return r.allows(a) && r.supportsModel(a, lease.Model())
+}
+
+// ProjectTranscriptionAllowed validates optional input transcription on the
+// same live project. It neither reserves another slot nor borrows a grant.
+func (m *Manager) ProjectTranscriptionAllowed(ctx context.Context, lease *CodexLiveLease, model string) bool {
+	if m == nil || lease == nil || lease.Context().Err() != nil || registry.ProjectMediaModel(model).Realtime != registry.RealtimeTranscription {
+		return false
+	}
+	cfg := m.currentConfig()
+	if cfg == nil || !cfg.Multimedia.Realtime {
+		return false
+	}
+	a := lease.CloneAuth()
+	r := openAILiveRoute{catalog: m.models, cfg: cfg, providers: []string{a.ExecutionProvider()}, target: sdkaccess.CredentialTargetAuthID(ctx), model: model}
+	return m.models.ClientSupportsModel(a.ID, model) && m.models.ClientModelAvailable(a.ID, model) && r.allows(a) && r.supportsModel(a, model)
 }
