@@ -67,6 +67,7 @@ func TestProjectDelegationPolicy(t *testing.T) {
 
 func TestProjectDelegationUpdateUsesOriginalCredential(t *testing.T) {
 	var received atomic.Int32
+	storedStart := strings.Replace(advancedLiveStart, `"session":{`, `"session":{"store":true,`, 1)
 	h, cfg, id := publicLiveFixture(t, false, func(w http.ResponseWriter, r *http.Request) {
 		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
@@ -75,7 +76,7 @@ func TestProjectDelegationUpdateUsesOriginalCredential(t *testing.T) {
 		}
 		defer closeRealtimeSocket(ws)
 		_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
-		for _, command := range []string{advancedLiveStart, liveItem, `{"type":"response.create"}`, liveChange} {
+		for _, command := range []string{storedStart, liveItem, `{"type":"response.create"}`, liveChange} {
 			_, frame, err := ws.ReadMessage()
 			if err != nil || string(frame) != command {
 				t.Errorf("delegation protocol error %v", err)
@@ -83,7 +84,7 @@ func TestProjectDelegationUpdateUsesOriginalCredential(t *testing.T) {
 			}
 			received.Add(1)
 			switch command {
-			case advancedLiveStart:
+			case storedStart:
 				_ = ws.WriteMessage(websocket.TextMessage, []byte(projectAck))
 			case liveChange:
 				_ = ws.WriteMessage(websocket.TextMessage, []byte(liveChanged))
@@ -94,6 +95,7 @@ func TestProjectDelegationUpdateUsesOriginalCredential(t *testing.T) {
 		}
 	}, func(cfg *config.Config) {
 		cfg.Multimedia.LiveTools = true
+		cfg.Multimedia.LiveStorage = true
 		cfg.OpenAICompatibility[0].Models = append(cfg.OpenAICompatibility[0].Models, config.OpenAICompatibilityModel{Name: "new-model"})
 	})
 	a, _ := h.manager.GetByID(id)
@@ -103,7 +105,7 @@ func TestProjectDelegationUpdateUsesOriginalCredential(t *testing.T) {
 		t.Fatal("missing tools feature")
 	}
 	peer := openProjectSocket(t, h, "")
-	projectWrite(t, peer, advancedLiveStart)
+	projectWrite(t, peer, storedStart)
 	if projectRead(t, peer) != projectAck {
 		t.Fatal("start rejected")
 	}
@@ -120,12 +122,24 @@ func TestProjectDelegationUpdateUsesOriginalCredential(t *testing.T) {
 	if received.Load() != 4 {
 		t.Fatal("wrong number of commands")
 	}
+	assertPublicLiveReleased(t, h)
+	c, _ := publicLiveRequest(t.Context(), nil)
+	owner, _ := requestCallOwner(c)
+	ref := h.archive.lookup("test-live", owner)
+	if ref == nil || ref.request().Delegation != "new-model" {
+		t.Fatal("control reattachment did not revalidate the confirmed delegation")
+	}
+	src := projectSource{id: "test-live", ref: ref}
+	fork, err := src.parseStart([]byte(`{"type":"session.start","session":{}}`), cfg.Multimedia)
+	if err != nil || fork.delegation != "new-model" {
+		t.Fatal("stored fork used a stale or rejected model", err)
+	}
 }
 
 func TestProjectDelegationUsage(t *testing.T) {
 	meter, sink := usageFixture(t)
 	meter.project = true
-	meter.delegation = "initial"
+	meter.delegation = newDelegationModel("initial")
 	done := []byte(`{"type":"response.event","event":{"type":"response.completed","response":{"id":"before","usage":{"input_tokens":1,"output_tokens":2}}}}`)
 	meter.observe([]byte(`{"type":"response.event","event":{"type":"response.created","response":{"id":"before"}}}`))
 	meter.observe([]byte(liveChanged))

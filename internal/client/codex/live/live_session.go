@@ -198,7 +198,7 @@ func (h *Handler) exchangeLive(c *gin.Context, ctx context.Context, session *pro
 	if runtime.mode == config.LiveMediaAuto && !automatic {
 		meter.rtc.fallback = "single_offer"
 	}
-	meter.delegation = payload.delegation
+	meter.delegation = newDelegationModel(payload.delegation)
 	meter.video = usesLiveVideo([]byte(answer))
 	if media != nil {
 		meter.dataChannel = media.upToDown != nil
@@ -214,7 +214,7 @@ func (h *Handler) exchangeLive(c *gin.Context, ctx context.Context, session *pro
 		fail(http.StatusBadGateway, "invalid_live_answer", "Invalid Live answer size")
 		return
 	}
-	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{policy: payload.policy, model: payload.model, delegation: payload.delegation}}
+	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{policy: payload.policy, model: payload.model, delegation: meter.delegation}}
 	h.bindProject(call)
 	releaseID, ok := h.holdProjectID(call.id, reservation)
 	if !ok {

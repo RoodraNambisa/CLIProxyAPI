@@ -17,10 +17,11 @@ import (
 // A primary socket already owns the lease. For WebRTC the call store owns
 // it. An attach is always subordinate to that ownership and is never a start.
 type projectCall struct {
-	primary           bool
-	policy            livePolicy
-	realtime          *realtimeSelection
-	model, delegation string
+	primary    bool
+	policy     livePolicy
+	realtime   *realtimeSelection
+	model      string
+	delegation *delegationModel
 }
 
 func (h *Handler) bindProject(call *liveCall) {
@@ -39,7 +40,7 @@ func (call *liveCall) allows(data []byte) bool {
 	if p.realtime != nil {
 		return p.realtime.allows(data, nil)
 	}
-	return p.policy.allowsCommand(data, p.delegation, call.allowBackend)
+	return p.policy.allowsCommand(data, p.delegation.current(), call.allowBackend)
 }
 
 type controlEvidence struct {
@@ -137,7 +138,7 @@ func (h *Handler) HandleProjectAttach(c *gin.Context) {
 }
 func (h *Handler) projectCallAllowed(c *gin.Context, ctx context.Context, call *liveCall) bool {
 	selected := call.lease.CloneAuth()
-	return call.project != nil && handlers.ExecutionProviderAllowedForGin(c, selected.ExecutionProvider()) && h.manager.ClientAPIKeyAllowsCredential(ctx, selected) && h.manager.ProjectMediaAllowed(ctx, call.lease, call.project.model, call.project.delegation)
+	return call.project != nil && handlers.ExecutionProviderAllowedForGin(c, selected.ExecutionProvider()) && h.manager.ClientAPIKeyAllowsCredential(ctx, selected) && h.manager.ProjectMediaAllowed(ctx, call.lease, call.project.model, call.project.delegation.current())
 }
 
 func (h *Handler) serveProjectControl(c *gin.Context, ctx context.Context, runtime *handlerRuntime, admission *liveAdmission, call *liveCall, target controlTarget) {

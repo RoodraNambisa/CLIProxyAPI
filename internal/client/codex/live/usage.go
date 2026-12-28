@@ -28,7 +28,7 @@ type sessionUsage struct {
 	manager        *usage.Manager
 	ctx            context.Context
 	base           usage.Record
-	delegation     string
+	delegation     *delegationModel
 	project, video bool
 	realtime       bool
 	dataChannel    bool
@@ -122,8 +122,8 @@ func (s *sessionUsage) apply(e usageEvent, now time.Time) {
 		s.unresolvedError = e.failure
 	case "session.started", "session.updated":
 		s.unresolvedError = ""
-		if s.project && e.backend != "" {
-			s.delegation = e.backend
+		if s.project {
+			s.delegation.confirm(e.backend)
 		}
 		if e.kind == "session.updated" {
 			return
@@ -214,11 +214,11 @@ func (s *sessionUsage) response(e usageEvent, now time.Time) {
 		}
 		start = now
 		s.responses[key] = start
-		if e.delegated && s.delegation != "" {
+		if model := s.delegation.current(); e.delegated && model != "" {
 			if s.backendAtStart == nil {
 				s.backendAtStart = make(map[responseKey]string)
 			}
-			s.backendAtStart[key] = s.delegation
+			s.backendAtStart[key] = model
 		}
 	}
 	if !e.delegated && e.kind != "response.created" {
@@ -240,7 +240,7 @@ func (s *sessionUsage) response(e usageEvent, now time.Time) {
 		if r.Model == "" {
 			r.Model = s.backendAtStart[key]
 			if r.Model == "" {
-				r.Model = s.delegation
+				r.Model = s.delegation.current()
 			}
 		}
 		r.Auxiliary = true

@@ -98,7 +98,7 @@ func (s *projectReferences) close() {
 	}
 }
 func (ref *projectReference) request() auth.ProjectMediaRequest {
-	return auth.ProjectMediaRequest{Model: ref.project.model, Delegation: ref.project.delegation, AuthID: ref.authID, Instance: ref.instance}
+	return auth.ProjectMediaRequest{Model: ref.project.model, Delegation: ref.project.delegation.current(), AuthID: ref.authID, Instance: ref.instance}
 }
 
 func (h *Handler) claimProject(c *gin.Context, ctx context.Context, id string, owner callOwner) (*liveCall, func(), *projectFailure) {

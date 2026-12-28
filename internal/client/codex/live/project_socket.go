@@ -112,7 +112,7 @@ func (h *Handler) projectLiveSocket(c *gin.Context, fork bool) {
 	}
 	meter := h.newSessionUsage(ctx, selected, start.model, usage.TransportWebSocket, true)
 	meter.target("ws" + strings.TrimPrefix(target, "http"))
-	meter.delegation = bound
+	meter.delegation = newDelegationModel(bound)
 	defer meter.finish()
 	ack := requestProjectStart(ctx, peer, upstream, body, start.eventID)
 	if ack == nil || ctx.Err() != nil || admission.commitWith(func() error { return context.Cause(lease.Context()) }) != nil {
@@ -121,7 +121,7 @@ func (h *Handler) projectLiveSocket(c *gin.Context, fork bool) {
 	}
 	meter.observe(ack)
 	id := liveString(liveFields(liveFields(ack)["session"])["id"])
-	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{policy: start.policy, primary: true, model: start.model, delegation: bound}}
+	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{policy: start.policy, primary: true, model: start.model, delegation: meter.delegation}}
 	h.bindProject(call)
 	if callIDPattern.MatchString(id) {
 		releaseID, ok := h.holdProjectID(call.id, slot)

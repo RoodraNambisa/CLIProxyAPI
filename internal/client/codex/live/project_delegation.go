@@ -6,11 +6,43 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
+
+// Reattachment, fork authorization and accounting share the last confirmed
+// delegation model. A stored reference must not keep the active meter, the
+// access credential or the original request alive.
+type delegationModel struct {
+	name atomic.Pointer[string]
+}
+
+func newDelegationModel(name string) *delegationModel {
+	if name == "" {
+		return nil
+	}
+	m := new(delegationModel)
+	m.confirm(name)
+	return m
+}
+
+func (m *delegationModel) confirm(name string) {
+	if m != nil && name != "" && name != m.current() {
+		m.name.Store(&name)
+	}
+}
+
+func (m *delegationModel) current() string {
+	if m != nil {
+		if value := m.name.Load(); value != nil {
+			return *value
+		}
+	}
+	return ""
+}
 
 // The session remembers capabilities and model identities only. No tool
 // configuration, prompts, credentials or message history survive startup.
@@ -50,7 +82,7 @@ func (s projectSource) settings(session map[string]json.RawMessage, f config.Mul
 		}
 		policy = source.policy
 		policy.tools = f.LiveTools
-		model, delegation = source.model, source.delegation
+		model, delegation = source.model, source.delegation.current()
 	}
 	if !auth.IsProjectLiveModel(model) {
 		err = errors.New("Expected session.model gpt-live-1.1 or gpt-live-1.2")

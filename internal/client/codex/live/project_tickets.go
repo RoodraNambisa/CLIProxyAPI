@@ -92,7 +92,7 @@ func (h *Handler) HandleProjectConnection(c *gin.Context) {
 		p.fail(c, 502, "invalid_live_ticket", "Unexpected connection response")
 		return
 	}
-	project := &projectCall{model: payload.model, policy: payload.policy, delegation: payload.delegation}
+	project := &projectCall{model: payload.model, policy: payload.policy, delegation: newDelegationModel(payload.delegation)}
 	ref := newProjectReference(ticket.ID, p.owner, lease, project)
 	if p.admission.commitWith(func() error {
 		if lease.Context().Err() != nil {

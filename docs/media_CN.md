@@ -295,7 +295,7 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 {"type":"response.item.create","item":{"type":"function_call_output","call_id":"call_example","output":"{}"}}
 ```
 
-通过主 WebSocket 或控制连接更新委派设置。例如，发送下方事件前，须让同一个项目凭证明确提供目标模型。CPA 不切换项目。不要在更新中更换 Live 语音模型、委派类型或 `include_input_audio`。收到 `session.updated` 后仍需留意上游的异步验证错误。
+通过主 WebSocket 或控制连接更新委派设置。例如，发送下方事件前，须让同一个项目凭证明确提供目标模型。CPA 不切换项目。不要在更新中更换 Live 语音模型、委派类型或 `include_input_audio`。CPA 按上游最近确认的委派模型检查控制连接和分支权限。切换前已开始的委派保留原模型的计量记录。收到 `session.updated` 后仍需留意上游的异步验证错误。
 
 ```json
 {"type":"session.update","session":{"delegation":{"type":"responses","responses":{"model":"gpt-6-luna"}}}}
