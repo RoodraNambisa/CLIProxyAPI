@@ -109,6 +109,7 @@ type speechUsage struct {
 	tokens     usage.Detail
 	hasSeconds bool
 	closed     bool
+	failure    string
 	seconds    float64
 	partial    bool
 	snapshot   *float64
@@ -172,6 +173,9 @@ func (s *speechUsage) observe(data []byte) {
 	switch k {
 	case "error", "conversation.item.input_audio_transcription.failed":
 		s.partial = true
+		s.failure = voiceErrorCode(gjson.GetBytes(data, "error.code").Str)
+	case "session.updated":
+		s.failure = ""
 	case "session.closed", "session.usage.updated":
 		final := k == "session.closed"
 		seconds := durationField(gjson.GetBytes(data, "usage"), "seconds", "audio_duration_ms")
@@ -181,6 +185,7 @@ func (s *speechUsage) observe(data []byte) {
 		}
 		s.closed = s.closed || final
 	case "conversation.item.input_audio_transcription.completed":
+		s.failure = ""
 		s.observeItem(data)
 	}
 }

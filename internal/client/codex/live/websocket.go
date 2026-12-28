@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -126,6 +127,7 @@ func (h *Handler) handleDirect(c *gin.Context, translation bool) {
 		defer r.capture.setupFailed(c.Writer)
 	}
 	target := h.directRealtimeURL(routedModel)
+	started := time.Now()
 	upstream, response, errDial := lease.DialWebsocket(target, headers, websocket.Subprotocols(c.Request))
 	if errDial != nil {
 		status := realtimeErrorStatus(errDial, http.StatusBadGateway)
@@ -134,6 +136,7 @@ func (h *Handler) handleDirect(c *gin.Context, translation bool) {
 		if response != nil {
 			if response.StatusCode >= 400 {
 				status = response.StatusCode
+				h.rejectedSession(r.ctx, lease, target, false, status, started)
 			}
 			responseHeaders = response.Header
 			if response.Body != nil {

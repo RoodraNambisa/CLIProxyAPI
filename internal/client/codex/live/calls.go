@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -289,7 +290,11 @@ func (s *nativeCallSetup) exchange(c *gin.Context, r *liveRequest, payload callP
 		r.fail(c, errCommit, lease, http.StatusServiceUnavailable, "Realtime credential is unavailable", "server_error", "codex_auth_unavailable", nil, nil)
 		return nil, nil
 	}
+	started := time.Now()
 	response, errRequest := lease.HttpRequest(request)
+	if response != nil && response.StatusCode >= 400 {
+		s.handler.rejectedSession(r.ctx, lease, s.handler.callURL, false, response.StatusCode, started)
+	}
 	if response != nil && response.StatusCode >= 200 && response.StatusCode < 300 {
 		// Do not retain the upstream Location header for the entire session.
 		s.allocatedID = strings.Clone(callIDFromLocation(response.Header.Get("Location")))

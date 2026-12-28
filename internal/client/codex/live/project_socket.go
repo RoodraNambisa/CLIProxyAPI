@@ -96,8 +96,10 @@ func (h *Handler) projectLiveSocket(c *gin.Context, fork bool) {
 		(&projectFailure{status: 503, code: "live_provider_unavailable", message: "Invalid Live project configuration"}).send(ctx, peer, start.eventID)
 		return
 	}
+	started := time.Now()
 	upstream, failure := h.dialProjectWithID(ctx, runtime.mediaProxyURL, lease, selected, target, safetyIdentifier(c))
 	if failure != nil {
+		h.rejectedSession(ctx, lease, "ws"+strings.TrimPrefix(target, "http"), true, failure.upstreamStatus, started)
 		failure.send(ctx, peer, start.eventID)
 		return
 	}
@@ -198,13 +200,14 @@ func (h *Handler) dialProjectWithID(ctx context.Context, proxy string, lease *au
 	if err == nil {
 		return conn, nil
 	}
-	status := http.StatusBadGateway
+	status, upstreamStatus := http.StatusBadGateway, 0
 	if resp != nil && resp.StatusCode >= 400 && resp.StatusCode <= 599 {
 		status = resp.StatusCode
+		upstreamStatus = status
 	} else if resp == nil && ctx.Err() == nil {
 		_ = h.manager.ReportProxyFailure(ctx, selected, err)
 	}
-	return nil, &projectFailure{status: status, code: "live_upstream_error", message: "Live project WebSocket upgrade failed"}
+	return nil, &projectFailure{status: status, upstreamStatus: upstreamStatus, code: "live_upstream_error", message: "Live project WebSocket upgrade failed"}
 }
 
 var errInvalidStart = errors.New("Expected one JSON text session.start event of at most 256 KiB")

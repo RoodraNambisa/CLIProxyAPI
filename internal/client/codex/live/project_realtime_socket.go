@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -55,8 +56,10 @@ func (h *Handler) projectWebsocket(c *gin.Context, translation bool) {
 	defer cancel()
 	stop := context.AfterFunc(lease.Context(), cancel)
 	defer stop()
+	started := time.Now()
 	conn, failure := h.dialProjectWithID(ctx, p.mediaProxyURL, lease, selected, target, safetyIdentifier(c))
 	if failure != nil {
+		h.rejectedSession(ctx, lease, "ws"+strings.TrimPrefix(target, "http"), true, failure.upstreamStatus, started)
 		p.reject(c, failure)
 		return
 	}

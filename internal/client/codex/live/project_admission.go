@@ -69,6 +69,7 @@ func (h *Handler) beginProject(c *gin.Context, feature projectFeature) (*handler
 // Keep the public error independent of the transport and of provider secrets.
 type projectFailure struct {
 	status               int
+	upstreamStatus       int
 	code, message, retry string
 }
 

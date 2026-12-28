@@ -138,6 +138,7 @@ func (p *projectRequest) send(c *gin.Context, lease *auth.CodexLiveLease, s proj
 	if id := safetyIdentifier(c); id != "" && req.Header.Get("OpenAI-Safety-Identifier") == "" {
 		req.Header.Set("OpenAI-Safety-Identifier", id)
 	}
+	started := time.Now()
 	resp, status := p.handler.dispatchProjectHTTP(req, p.mediaProxyURL, lease, selected)
 	if resp == nil {
 		done()
@@ -147,6 +148,9 @@ func (p *projectRequest) send(c *gin.Context, lease *auth.CodexLiveLease, s proj
 	closeResponse := func() { done(); _ = resp.Body.Close() }
 	if status < 200 || status >= 300 {
 		closeResponse()
+		if strings.HasSuffix(s.path, "/calls") {
+			p.handler.rejectedSession(p.ctx, lease, target, true, status, started)
+		}
 		if status < 400 || status > 599 {
 			status = http.StatusBadGateway
 		}

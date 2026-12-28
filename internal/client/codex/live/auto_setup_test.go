@@ -137,6 +137,12 @@ func TestAutoWebRTCSetupNeverReplaysRejectedOrUnreleasedCalls(t *testing.T) {
 			if w.Code != tc.want || creates.Load() != 1 || int(joins.Load()) != tc.joins || int(hangups.Load()) != tc.cleanup || w.Header().Get("Location") != "" {
 				t.Fatalf("status %d creates %d joins %d cleanup %d", w.Code, creates.Load(), joins.Load(), hangups.Load())
 			}
+			if tc.initial >= 400 {
+				r := sink.next()
+				if !r.Failed || r.UpstreamStatusCode != tc.initial || r.Media == nil || r.Media.Status != "unknown" || r.Detail.TotalTokens != 0 {
+					t.Fatal("a rejected offer must remain visible without fabricated usage")
+				}
+			}
 			sink.empty()
 		})
 	}

@@ -38,6 +38,7 @@ type sessionUsage struct {
 
 	mu                         sync.Mutex
 	responses                  map[responseKey]time.Time
+	unresolvedError            string
 	backendAtStart             map[responseKey]string
 	events                     usageEventWindow
 	pending                    []usage.Record
@@ -93,6 +94,7 @@ func (s *sessionUsage) observe(data []byte) {
 		defer s.mu.Unlock()
 		if !s.finished {
 			s.speech.observe(data)
+			s.unresolvedError = s.speech.failure
 			if s.speech.closed {
 				s.closed.Store(true)
 			}
@@ -116,7 +118,10 @@ func (s *sessionUsage) apply(e usageEvent, now time.Time) {
 	}
 	s.flush()
 	switch e.kind {
+	case "error":
+		s.unresolvedError = e.failure
 	case "session.started", "session.updated":
+		s.unresolvedError = ""
 		if s.project && e.backend != "" {
 			s.delegation = e.backend
 		}
@@ -216,12 +221,18 @@ func (s *sessionUsage) response(e usageEvent, now time.Time) {
 			s.backendAtStart[key] = s.delegation
 		}
 	}
+	if !e.delegated && e.kind != "response.created" {
+		s.unresolvedError = e.failure
+	}
 	if e.kind == "response.created" || e.status == "unknown" {
 		// Wait for another channel to supply the usage before declaring a gap.
 		return
 	}
 	r := s.base
 	r.Detail, r.ResponseModel = e.detail, e.detail.ResponseModel
+	if e.failure != "" {
+		rejectUsage(&r, e.failure)
+	}
 	if e.delegated {
 		// Backend Responses use ordinary token accounting, separately from
 		// the Live duration and without owning a second client request.
@@ -262,6 +273,11 @@ func (s *sessionUsage) resolveDuration() {
 }
 
 func (s *sessionUsage) publish(r usage.Record, now time.Time) bool {
+	// An upgraded socket can still be rejected by the first protocol event.
+	// A later accepted command supersedes a recoverable validation error.
+	if r.Media != nil && r.Media.Status == "unknown" && s.unresolvedError != "" {
+		rejectUsage(&r, s.unresolvedError)
+	}
 	if r.Media != nil && s.rtc.mode != "" {
 		s.rtc.annotate(r.Media, s.closed.Load())
 	}

@@ -89,6 +89,7 @@ type usageEvent struct {
 	eventID   [sha256.Size]byte
 	kind      string
 	backend   string
+	failure   string
 	id        [sha256.Size]byte
 	delegated bool
 	detail    usage.Detail
@@ -124,8 +125,10 @@ func parseUsageEvent(data []byte) (usageEvent, bool) {
 		e.eventID = sha256.Sum256([]byte(id))
 	}
 	switch kind {
-	case "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.failed", "error":
+	case "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.failed":
 		return usageEvent{}, false
+	case "error":
+		e.failure = voiceErrorCode(gjson.GetBytes(data, "error.code").Str)
 	case "decision.event":
 		if e.eventID == ([sha256.Size]byte{}) || gjson.GetBytes(data, "event.type").Str != "decision.completed" {
 			return usageEvent{}, false
@@ -180,6 +183,9 @@ func parseUsageEvent(data []byte) (usageEvent, bool) {
 		if e.kind != "response.created" {
 			e.detail, e.status = realtimeTokens(gjson.GetBytes(data, prefix+".usage"))
 			e.detail.ResponseModel = usageModel(gjson.GetBytes(data, prefix+".model").Str)
+			if e.kind == "response.failed" || gjson.GetBytes(data, prefix+".status").Str == "failed" {
+				e.failure = voiceErrorCode(gjson.GetBytes(data, prefix+".status_details.error.code").Str)
+			}
 		}
 	}
 	return e, true

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/pion/sdp/v3"
@@ -332,12 +333,14 @@ func (h *Handler) sendLiveOffer(ctx, setup context.Context, proxyURL, target str
 	if ctx.Err() != nil {
 		return nil, http.StatusServiceUnavailable
 	}
+	started := time.Now()
 	resp, status := h.dispatchProjectHTTP(req, proxyURL, lease, selected)
 	if resp == nil {
 		return nil, status
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 && resp.StatusCode <= 599 {
+		h.rejectedSession(ctx, lease, target, true, resp.StatusCode, started)
 		return nil, resp.StatusCode
 	}
 	if resp.StatusCode != http.StatusCreated {
