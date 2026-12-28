@@ -85,6 +85,7 @@ type configResponse struct {
 	TrafficSupported                          bool   `json:"traffic-supported"`
 	RuntimeRole                               string `json:"runtime-role"`
 
+	ProjectLiveWebsocketSupported bool                               `json:"project-live-websocket-supported,omitempty"`
 	CodexAPILiveSessionsSupported bool                               `json:"codex-api-live-sessions-supported,omitempty"`
 	CodexRealtimeModels           []registry.CodexRealtimeCapability `json:"codex-realtime-models,omitempty"`
 	CodexImageModelDefaults       codexImageModelDefaults            `json:"codex-image-model-defaults"`
@@ -126,6 +127,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	imageDefaults := config.ImagesConfig{}
 	c.JSON(200, &configResponse{
 		CodexRealtimeModels:           realtimeModels,
+		ProjectLiveWebsocketSupported: !h.sentinelOnly,
 		CodexAPILiveSessionsSupported: !h.sentinelOnly,
 		CodexImageModelDefaults: codexImageModelDefaults{
 			Default: imageDefaults.ResolvedImageModel(),

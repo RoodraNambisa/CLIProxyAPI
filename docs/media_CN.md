@@ -10,6 +10,7 @@
 | Codex OAuth 直连 Realtime WebSocket | `GET /v1/realtime?model=gpt-realtime-2.1`，升级到 WebSocket | 启用 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
 | 实时转写 | `GET /v1/realtime?intent=transcription`，升级到 WebSocket | 开启 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
 | 实时翻译 | `GET /v1/realtime/translations?model=gpt-realtime-translate`，升级到 WebSocket | 同上 |
+| 项目端双向语音和事件 | `GET /v1/live/sessions`，升级到 WebSocket | 声明了 `gpt-live-1.2` 的 OpenAI 兼容或 Codex API 渠道 |
 | 项目端实时语音和单路视频上行 | `POST /v1/live/sessions` | 声明了 `gpt-live-1.2` 的 OpenAI 兼容或 Codex API 渠道 |
 
 客户端调用以上接口使用 CPA 的调用密钥。管理控制台的登录密钥仅用于管理接口。请先确认所用账号、项目和文件的授权范围。模型目录可见、文件上传成功、视频读取成功是三件事。
@@ -168,14 +169,31 @@ jq -n --arg id "$file_id" '{
 
 ## 项目 API Key 实时会话
 
-`POST /v1/live/sessions` 使用项目凭证和 JSON 格式的 `transport.sdp`。OAuth 入口使用顶层 `sdp`。两个入口不会自动切换凭证类型，也不会相互重试。
+项目接口 `/v1/live/sessions` 支持 WebSocket 双向语音及 WebRTC 音视频，实际使用可能产生项目费用。先确认上游支持所选协议和模型。CPA 不会在项目凭证和 Codex OAuth 之间切换，也不会将 WebSocket 转成 WebRTC。
 
 开启「项目 API Key · 实时会话」后，将 Base URL 指向支持 Live 的上游 API 根目录，例如 `https://api.openai.com/v1`。两类渠道各自使用配置的密钥和地址。
 
 - **Codex API** 需要在该渠道的模型列表明确填写原名 `gpt-live-1.2`，别名留空或与原名相同。用其他模型冒充这个名称、只开启 Responses WebSocket、使用默认模型或排除该模型均不会获得此权限。
 - **OpenAI 兼容** 沿用渠道及单个密钥上的模型设置。指定了 Responses 委派时，两类渠道都要求同一密钥同时允许委派模型的原名。
 
-只有实际创建会话才会发送 SDP。CPA 不试拨，不跟随重定向，上游拒绝时返回对应 HTTP 错误状态，不切换渠道或重发。按[官方 WebRTC 指南](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)的默认行为，OpenAI 项目创建会话时先计 15 秒语音，接通后抵扣。第三方渠道以其计费规则为准。
+### WebSocket 语音
+
+按[官方主连接协议](https://developers.openai.com/api/reference/resources/live/primary-websocket)从应用后端连接 `wss://example.com/v1/live/sessions`。将域名换成自己的 CPA 地址。握手用 `Authorization: Bearer <CPA_KEY>`，地址中不带查询参数。上游项目密钥只配置在 CPA。主连接同时传输音频和控制事件，无需 WebRTC 中继或额外控制连接。
+
+连接后先发送一条 JSON 文本消息。下面的示例使用客户端委派，收到 `delegation.created` 时由应用完成委派工作。
+
+```json
+{"type":"session.start","event_id":"start_1","session":{"model":"gpt-live-1.2","audio":{"format":{"type":"audio/pcm","rate":24000},"output":{"voice":"marin"}},"delegation":{"type":"client"}}}
+```
+
+1. 等到 `session.started` 后再发送音频。握手升级成功仅表示连到了 CPA。CPA 读取首条消息、连接上游、等待上游确认这三个阶段各有 30 秒的时限，不限制已建立的通话时长。首条消息和启动确认各不超过 256 KiB。
+2. 将示例格式的单声道 24 kHz 小端 PCM16 音频按完整采样分块，编码为 Base64 后通过 `{"type":"session.input_audio.append","audio":"AAAAAA=="}` 发送。示例数据为静音，替换为自己的采样，不带 WAV 文件头。按顺序解码 `session.output_audio.delta` 的 `delta`。可按[音频格式说明](https://developers.openai.com/api/docs/guides/voice-websockets?api=live)选择 16 kHz PCM 或 8 kHz G.711。CPA 不转码。启动后的客户端消息最大 24 MiB，`session.update` 最大 256 KiB。
+3. 要使用上游 Responses 后端，可把 `delegation` 换成 `{"type":"responses","responses":{"model":"gpt-6-luna","tools":[{"type":"web_search"}]}}`。使用已获授权的模型，工具可省略。当前仅支持 `web_search`。通过 `session.update` 更新委派指令时，保持原委派类型和模型。一个连接只启动一次。更换模型、凭证或委派方式需要重新建连。
+4. 发送 `{"type":"session.close"}` 后等待 `session.closed`，保存最终用量再断开。升级后若收到 `error`，检查 `error.code` 和 `error.client_event_id`。上游握手被拒绝时，`error.status` 包含 HTTP 状态码，CPA 不自动重试或改走其他接口。
+
+### WebRTC 音视频
+
+`POST /v1/live/sessions` 使用 JSON 格式的 `transport.sdp`。Codex OAuth 入口使用顶层 `sdp`。只有实际创建会话才会发送 SDP。CPA 不试拨，不跟随重定向，上游拒绝时返回对应 HTTP 错误状态，不切换渠道或重发。按[官方 WebRTC 指南](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)的默认行为，OpenAI 项目创建会话时先计 15 秒语音，接通后抵扣。第三方渠道以其计费规则为准。
 
 ```javascript
 // pc 为已配置音频及可选数据通道的 RTCPeerConnection。
@@ -216,6 +234,7 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 | --- | --- |
 | 转写 WebSocket | 按条目与内容序号去重，累加转写完成事件的 `usage.seconds`。 |
 | 翻译 WebSocket | 优先采用上游结算时长。缺少上报时按已转发的 PCM16 输入字节数估算，每秒 48,000 字节。 |
+| 项目 Live 主 WebSocket | `session.usage.updated` 是累计快照，`session.closed` 的最终时长只计一次。提前断开时保留已有快照并标记为部分用量。委派的 `response.event` 按响应 ID 单独去重计量。 |
 | Realtime WebSocket | 上游 `response.done` 的实际用量。每轮按响应 ID 去重，后续轮次继续累计用量。 |
 | Codex OAuth WebRTC 直连 | 自动模式由 CPA 建立控制连接。选择直连且只有 SDP 经过 CPA 时，CPA 看不到结算事件。 |
 | WebRTC 中继 | 可读取上游数据通道中的用量。与控制连接共享去重状态。项目 Live 直连时 CPA 只处理建连信令。 |
@@ -239,6 +258,7 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 | 429 或 503 | 按错误码区分调用方暂存额度、实例容量、无可用凭证、模型冷却和上游限流 |
 | Codex Live 返回 400 | 检查实际模型、SDP 与 `OpenAI-Alpha` 是否匹配。使用内置模型时可省略协议头 |
 | `realtime_hangup_in_progress` | 同一通话正在挂断，等待前一次操作完成 |
-| GPT-Live-1.2 返回 400 或 502 | 核对模型声明、音视频方向、H.264 协商、SDP 是否有效及上游接入地址 |
+| 项目 Live WebSocket 连不上 | 检查服务端版本、`multimedia.live-sessions`、CPA 调用密钥及反向代理的 WebSocket 升级设置。使用无查询参数的 `/v1/live/sessions`，先发 `session.start`。`live_auth_unavailable` 表示没有符合当前条件的项目凭证 |
+| GPT-Live-1.2 WebRTC 返回 400 或 502 | 核对模型声明、音视频方向、H.264 协商、SDP 是否有效及上游接入地址 |
 
 文件上传与 Live 会话建立不写入请求体日志或临时抓取。开启请求日志或抓取时，常规 Responses 仍可能包含文本、上游文件引用或客户端提供的媒体。请按需要短时启用并及时清理。

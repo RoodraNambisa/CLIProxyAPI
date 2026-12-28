@@ -114,7 +114,14 @@ func liveResponsesModel(raw json.RawMessage) string {
 	if liveString(delegation["type"]) != "responses" {
 		return ""
 	}
-	responses := liveFields(delegation["responses"], "model", "instructions", "tools", "tool_choice")
+	return liveBackendModel(liveFields(delegation["responses"], "model", "instructions", "tools", "tool_choice"), "")
+}
+
+// Updates may omit the model, but cannot select a different project backend.
+func liveBackendModel(responses map[string]json.RawMessage, bound string) string {
+	if responses == nil {
+		return ""
+	}
 	if rawTools := responses["tools"]; rawTools != nil {
 		var tools []json.RawMessage
 		if json.Unmarshal(rawTools, &tools) != nil {
@@ -133,8 +140,11 @@ func liveResponsesModel(raw json.RawMessage) string {
 			return ""
 		}
 	}
+	if responses["model"] == nil {
+		return bound
+	}
 	model := liveString(responses["model"])
-	if strings.TrimSpace(model) != model {
+	if strings.TrimSpace(model) != model || (bound != "" && model != bound) {
 		return ""
 	}
 	return model

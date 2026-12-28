@@ -29,7 +29,7 @@ Kimi 当前计费页的公开文本未显示 K2 系列单价。`kimi-k2.6` 采�
 | [Realtime](https://developers.openai.com/api/docs/models/gpt-realtime-2.1) | 优先使用每轮 `response.done` 的文本、音频、图片和缓存 Token。缺少分类时只计能确定的分项。只有音频时长时使用下文的估算。 |
 | [Live Transcribe](https://developers.openai.com/api/docs/models/gpt-live-transcribe) 和 [Realtime Whisper](https://developers.openai.com/api/docs/models/gpt-realtime-whisper) | 每分钟 0.017 美元，按上游回报的音频秒数计。 |
 | [Realtime Translate](https://developers.openai.com/api/docs/models/gpt-realtime-translate) | 每分钟 0.034 美元。无结算时按已转发的 PCM16 输入时长估算。详见[实时用量](media_CN.md#实时用量)。 |
-| [Live](https://developers.openai.com/api/docs/models/gpt-live-1.2) | 以会话累计时长计费。视频时段采用含语音的总价，剩余活跃时段和待机时段分别计算。项目 WebRTC 按[初始化规则](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live#webrtc-initialization-charges)计入前 15 秒，已包含的时长不重复加收。Codex OAuth 不套用该最低时长。后端委派有单独用量时按委派模型计入。 |
+| [Live](https://developers.openai.com/api/docs/models/gpt-live-1.2) | 以会话累计时长计费。视频时段采用含语音的总价，剩余活跃时段和待机时段分别计算。项目 WebRTC 按[初始化规则](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live#webrtc-initialization-charges)计入前 15 秒，已包含的时长不重复加收。项目 Live 主 WebSocket 和 Codex OAuth 均不套用该 WebRTC 最低时长。后端委派有单独用量时按委派模型计入。 |
 
 ### 按音频时长估算 Realtime
 

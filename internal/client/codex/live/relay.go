@@ -173,6 +173,9 @@ func copyWebsocket(destination websocketWriter, source *websocket.Conn, activity
 		if err != nil {
 			return err
 		}
+		if meter != nil && meter.project && meter.upstreamClosed() {
+			return nil // The primary Live socket owns exactly one session.
+		}
 	}
 }
 

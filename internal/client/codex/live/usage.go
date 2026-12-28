@@ -106,6 +106,9 @@ func (s *sessionUsage) apply(e usageEvent, now time.Time) {
 	s.flush()
 	switch e.kind {
 	case "session.started":
+		if e.detail.ResponseModel != "" {
+			s.base.ResponseModel = e.detail.ResponseModel
+		}
 		if !s.started && e.standby {
 			s.pausedAt = now
 		}
@@ -298,7 +301,7 @@ func (s *sessionUsage) finish() {
 	if !s.primary {
 		r := s.base
 		kind := "live"
-		if r.UpstreamTransport == usage.TransportWebSocket {
+		if !s.project && r.UpstreamTransport == usage.TransportWebSocket {
 			kind = "realtime"
 		}
 		r.Media = &usage.MediaUsage{Kind: kind, Status: "unknown", Project: s.project}

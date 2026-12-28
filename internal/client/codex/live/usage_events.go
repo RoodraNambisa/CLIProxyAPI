@@ -120,6 +120,7 @@ func parseUsageEvent(data []byte) (usageEvent, bool) {
 	case "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.failed", "error":
 		return usageEvent{}, false
 	case "session.started":
+		e.detail.ResponseModel = usageModel(gjson.GetBytes(data, "session.model").Str)
 		e.standby = gjson.GetBytes(data, "session.wake_policy.type").Str == "speech"
 	case "session.paused", "session.resumed":
 	case "session.usage.updated", "session.closed":

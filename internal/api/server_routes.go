@@ -74,6 +74,7 @@ func (s *Server) setupRoutes() {
 	// Media setup has smaller limits than inference. Avoid buffering uploaded
 	// media in request capture or the general-purpose decompressor.
 	media := s.engine.Group("/v1", AuthMiddleware(s.accessManager, s.handlers.AuthManager))
+	media.GET("/live/sessions", s.proxyReadinessMiddleware(), s.codexLive.HandleProjectLiveWebsocket)
 	media.POST("/live/sessions", middleware.RequestBodyDecodingMiddleware(codexlive.MaxLiveEnvelope), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware(), s.codexLive.HandleLiveSession)
 	media.POST("/files", func(c *gin.Context) {
 		encoding := strings.TrimSpace(strings.Join(c.Request.Header.Values("Content-Encoding"), ","))

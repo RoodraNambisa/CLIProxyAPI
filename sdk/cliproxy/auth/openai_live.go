@@ -14,7 +14,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
 
-// OpenAILiveModel is the public WebRTC route, independent of Codex Live.
+// OpenAILiveModel is the project WebRTC and primary WebSocket model, independent of Codex OAuth.
 const OpenAILiveModel = "gpt-live-1.2"
 const openAILiveFormat translator.Format = "openai-live-sessions"
 

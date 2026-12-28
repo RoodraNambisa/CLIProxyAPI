@@ -231,9 +231,9 @@ func mediaEvidence(d *RequestDetail) mediaTotals {
 		t.ActiveMS = int64(math.Round((active - video) * 1000))
 		t.VideoMS = int64(math.Round(video * 1000))
 		t.StandbyMS = int64(math.Round(standby * 1000))
-		// The project initialization charge is credited against the first
+		// The project WebRTC initialization charge is credited against the first
 		// seconds of the session. Apply the floor per call before aggregation.
-		if m.Project && m.Kind == "live" {
+		if m.Project && m.Kind == "live" && d.UpstreamTransport != coreusage.TransportWebSocket {
 			minimum := builtInMedia["gpt-live-1.2"].MinimumSeconds
 			t.MinimumMS = int64(math.Round(max(0, minimum-seconds) * 1000))
 		}

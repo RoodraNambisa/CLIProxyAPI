@@ -104,6 +104,7 @@
 | 场景 | 边界 |
 | --- | --- |
 | 连接存活 | Codex WebSocket 和 `internal/wsrelay` 使用各自的会话存活检查 |
+| [项目 Live 主连接](../internal/client/codex/live/project_socket.go) | 下游首条消息、上游 WebSocket 握手和启动确认分别限制为 30 秒。等待 `session.started` 时仍可取消。已发送的启动指令不重试，建立后取消读写时限。上游确认前关闭开关会取消建连，确认后由连接、凭证或服务生命周期结束会话 |
 | [WebRTC 自动连接](../internal/client/codex/live/auto_setup.go) | 单次控制握手最多 6 秒，暂时性失败间隔 250 毫秒再尝试一次。改走中继前最多等 5 秒确认原通话关闭。调用方主动挂断时，先给结束事件最多 1.5 秒。这些时限不限制通话时长 |
 | 管理 API 与工具 | 管理 API 调用和 `cmd/fetch_antigravity_models` 保留各自的超时 |
 | 图片 | `images.codex-request-timeout-seconds` 和 `images.chatgpt-web.request-timeout-seconds` 默认关闭。启用后在一次逻辑请求内由重试、多图聚合共享，取消操作只影响请求自身 |

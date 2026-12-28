@@ -15,7 +15,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
-	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
@@ -24,28 +23,11 @@ import (
 // A direct session belongs to the peers after signaling. A relay owns its
 // credential until the media peers close, the credential retires or shutdown.
 func (h *Handler) HandleLiveSession(c *gin.Context) {
-	if h == nil {
-		c.AbortWithStatus(http.StatusNotFound)
-		return
-	}
-	h.updateMu.Lock()
-	runtime := h.runtime.Load()
-	admission, err := h.sessionGate.begin(c.Request.Context())
-	h.updateMu.Unlock()
-	if err != nil {
-		if errors.Is(err, errLiveDisabled) {
-			c.AbortWithStatus(http.StatusNotFound)
-		} else {
-			liveSessionError(c, c.Request.Context(), 499, "live_cancelled", "Live session request was cancelled")
-		}
+	runtime, admission, owner := h.beginProjectSession(c)
+	if admission == nil {
 		return
 	}
 	defer admission.close()
-	owner, authenticated := requestCallOwner(c)
-	if _, temporary := c.Get(clientSecretContextKey); temporary || !authenticated {
-		writeRealtimeError(c, http.StatusUnauthorized, "Live sessions require an authenticated API caller", "authentication_error", "live_auth_required")
-		return
-	}
 	ctx, cancel := runtime.base.GetContextWithCancel(h, c, admission.ctx)
 	defer cancel()
 	fail := func(status int, code, message string) { liveSessionError(c, ctx, status, code, message) }
@@ -81,8 +63,12 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 		fail(http.StatusServiceUnavailable, "live_media_unavailable", "Live media configuration is unavailable")
 		return
 	}
-	lease := h.acquireLiveSession(c, ctx, payload.delegation, body)
-	if lease == nil {
+	lease, failure := h.acquireLiveSession(c, ctx, payload.delegation, body)
+	if failure != nil {
+		if failure.retry != "" && ctx.Err() == nil {
+			c.Header("Retry-After", failure.retry)
+		}
+		fail(failure.status, failure.code, failure.message)
 		return
 	}
 	var media *pionMediaSession
@@ -194,48 +180,6 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 	}
 }
 
-func (h *Handler) acquireLiveSession(c *gin.Context, ctx context.Context, delegation string, body []byte) *auth.CodexLiveLease {
-	var providers []string
-	denied := false
-	for _, provider := range h.manager.ModelDirectory().GetRoutingModelProviders(auth.OpenAILiveModel) {
-		if !handlers.ExecutionProviderAllowedForGin(c, provider) {
-			denied = true
-			continue
-		}
-		providers = append(providers, provider)
-	}
-	if len(providers) == 0 && denied {
-		writeRealtimeError(c, http.StatusForbidden, "API key is not allowed to use this provider", "permission_error", "provider_not_allowed")
-		return nil
-	}
-	lifetime := h.root
-	if metadata, ok := usage.RequestMetadataFromContext(ctx); ok {
-		lifetime = usage.WithRequestMetadata(lifetime, metadata)
-	}
-	lease, err := h.manager.AcquireOpenAILiveSession(ctx, lifetime, providers, delegation, body)
-	if err != nil {
-		var cooldown interface {
-			LiveCooldownStatusCode() int
-			Headers() http.Header
-		}
-		if errors.As(err, &cooldown) {
-			if retry := cooldown.Headers().Get("Retry-After"); retry != "" && ctx.Err() == nil {
-				c.Header("Retry-After", retry)
-			}
-			liveSessionError(c, ctx, cooldown.LiveCooldownStatusCode(), "model_cooldown", "All eligible Live credentials are cooling down")
-			return nil
-		}
-		status := realtimeErrorStatus(err, http.StatusServiceUnavailable)
-		if status == http.StatusTooManyRequests {
-			liveSessionError(c, ctx, status, "live_rate_limited", "Live session request limit reached")
-		} else {
-			liveSessionError(c, ctx, status, "live_auth_unavailable", "No eligible project API key. Configure gpt-live-1.2 on an OpenAI-compatible or Codex API channel.")
-		}
-		return nil
-	}
-	return lease
-}
-
 // Use a separate store so legacy sideband and hangup cannot reach public
 // sessions. Only a successful commit transfers cleanup to the store.
 func (h *Handler) commitLiveSession(admission *liveAdmission, lease *auth.CodexLiveLease, media *pionMediaSession, reservation *callReservation, owner callOwner, id string) (*liveCall, error) {
@@ -326,6 +270,9 @@ func liveSessionError(c *gin.Context, ctx context.Context, status int, code, mes
 		status, code, message = 499, "live_cancelled", "Live session request was cancelled"
 	}
 	kind := "api_error"
+	if code == "provider_not_allowed" {
+		kind = "permission_error"
+	}
 	if status == http.StatusBadRequest || status == http.StatusUnsupportedMediaType || status == http.StatusRequestEntityTooLarge {
 		kind = "invalid_request_error"
 	}

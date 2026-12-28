@@ -46,6 +46,15 @@ func TestServerLiveSessionsAuthAndIndependentReload(t *testing.T) {
 			t.Fatalf("Live session status/code = %d/%q, want %d/%q", w.Code, got, status, code)
 		}
 	}
+	checkWebsocket := func(key string, status int) {
+		t.Helper()
+		w := liveSecretAPIRequest(s, http.MethodGet, "/v1/live/sessions", key, "")
+		if w.Code != status {
+			t.Fatalf("project websocket: got %d want %d", w.Code, status)
+		}
+	}
+	checkWebsocket("", http.StatusUnauthorized)
+	checkWebsocket("test-key", http.StatusNotFound)
 	check("", http.StatusUnauthorized, "")
 	check("test-key", http.StatusNotFound, "")
 
@@ -58,7 +67,10 @@ func TestServerLiveSessionsAuthAndIndependentReload(t *testing.T) {
 	check(issueLiveAPISecret(t, s, false), http.StatusUnauthorized, "")
 	check("test-key", http.StatusBadRequest, "invalid_live_request")
 
+	checkWebsocket(issueLiveAPISecret(t, s, false), http.StatusUnauthorized)
+	checkWebsocket("test-key", http.StatusUpgradeRequired)
 	reload(true, false)
+	checkWebsocket("test-key", http.StatusUpgradeRequired)
 	check("test-key", http.StatusBadRequest, "invalid_live_request")
 	w := liveAPIPost(s, "/v1/live", true)
 	if w.Code != http.StatusServiceUnavailable || gjson.GetBytes(w.Body.Bytes(), "error.code").String() != "codex_live_disabled" {

@@ -205,7 +205,7 @@ func TestServerCodexLiveStandaloneWebsocketExplainsWebRTC(t *testing.T) {
 					t.Fatalf("status %d while disabled", w.Code)
 				}
 			default:
-				if w.Code != 400 || !strings.Contains(w.Body.String(), "realtime_webrtc_required") || !strings.Contains(w.Body.String(), "/v1/live/{call_id}") {
+				if w.Code != 400 || !strings.Contains(w.Body.String(), "realtime_webrtc_required") || !strings.Contains(w.Body.String(), "/v1/live/{call_id}") || !strings.Contains(w.Body.String(), "GET /v1/live/sessions") {
 					t.Fatalf("missing native endpoint guidance: %d %s", w.Code, w.Body)
 				}
 			}

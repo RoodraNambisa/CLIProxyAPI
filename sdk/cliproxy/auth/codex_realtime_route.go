@@ -19,7 +19,7 @@ const (
 )
 
 var (
-	ErrRealtimeRequiresWebRTC = errors.New("This Codex Live model requires WebRTC. Send an SDP offer to POST /v1/live or /v1/realtime/calls. For a direct WebSocket use a Realtime model.")
+	ErrRealtimeRequiresWebRTC = errors.New("This Codex Live model requires WebRTC. Send an SDP offer to POST /v1/live or /v1/realtime/calls. Use a Realtime model on this socket. Project key access to gpt-live-1.2 uses GET /v1/live/sessions with session.start.")
 	ErrNotRealtimeModel       = errors.New("This model does not support native Codex Live or Realtime sessions.")
 )
 

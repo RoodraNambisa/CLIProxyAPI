@@ -51,6 +51,7 @@ func TestMediaCostEvidence(t *testing.T) {
 		{"no-events", live, RequestDetail{}, mediaUnknown, -1},
 		{"oauth", live, RequestDetail{Media: voice(8.8, false)}, mediaReported, 7333},
 		{"project", live, RequestDetail{Media: voice(8.8, true)}, mediaReported, 12500},
+		{"project-ws", live, RequestDetail{Media: voice(6, true), UpstreamTransport: core.TransportWebSocket}, mediaReported, 5000},
 		{"project-over-15", live, RequestDetail{Media: voice(90, true)}, mediaReported, 75000},
 		{"standby-video", live, RequestDetail{Media: &core.MediaUsage{Kind: "live", Status: "reported", Seconds: 150, ActiveSeconds: 120, VideoSeconds: 60, StandbySeconds: 30, Project: true}}, mediaReported, 130000},
 		{"partial-live", live, RequestDetail{Media: &core.MediaUsage{Kind: "live", Status: "partial", Seconds: 8.8}}, mediaPartial, 7333},

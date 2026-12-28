@@ -27,9 +27,11 @@ video-result-auth-cache-ttl: "3h"
 multimedia:
   # Stage short MP4s for an eligible Codex OAuth account. See docs/media_CN.md.
   codex-video: false
-  # POST /v1/live/sessions via a project API key. OpenAI-compatible channels
-  # and Codex API channels can participate. For a Codex API channel, declare
-  # gpt-live-1.2 by its original name in models and set its API base URL.
+  # /v1/live/sessions uses a project API key on OpenAI-compatible or Codex API channels.
+  # POST exchanges WebRTC SDP. GET upgrades to an audio WebSocket with no query.
+  # Send session.start with session.model first. Wait for session.started before audio.
+  # For a Codex API channel, set its API base URL and declare gpt-live-1.2
+  # by its original name in models.
   # No probe, replay or fallback to Codex OAuth. Actual sessions may be billed.
   live-sessions: false
 
@@ -1266,7 +1268,8 @@ xai:
 #   # POST /v1/live and /v1/realtime/calls use OAuth WebRTC. Direct
 #   # GET /v1/realtime uses Realtime names. Legacy gpt-live-1-codex
 #   # maps to gpt-realtime on that socket. A call_id joins an existing call.
-#   # POST /v1/live/sessions uses a separate project API key and transport.sdp.
+#   # /v1/live/sessions uses a separate project key. POST takes transport.sdp.
+#   # GET on that path starts a primary audio WebSocket, independent of this switch.
 #   # Both WebRTC entries share relay settings. Responses WS is independent.
 #   # Boolean, default false (missing/null also disable new Live work).
 #   # Disabling blocks new sessions, client secrets and connections, cancels pending setup,

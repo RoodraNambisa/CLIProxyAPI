@@ -52,13 +52,14 @@ func TestGetConfigCodexRealtimeModelsAreCapabilities(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodGet, "/config", nil)
 	h.GetConfig(c)
 	var got struct {
-		CodexAPI bool                               `json:"codex-api-live-sessions-supported"`
-		Models   []registry.CodexRealtimeCapability `json:"codex-realtime-models"`
+		Websocket bool                               `json:"project-live-websocket-supported"`
+		CodexAPI  bool                               `json:"codex-api-live-sessions-supported"`
+		Models    []registry.CodexRealtimeCapability `json:"codex-realtime-models"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != 200 || !got.CodexAPI || !slices.Equal(got.Models, registry.CodexRealtimeCapabilities()) || cfg.Codex.LiveEnabled {
+	if w.Code != 200 || !got.Websocket || !got.CodexAPI || !slices.Equal(got.Models, registry.CodexRealtimeCapabilities()) || cfg.Codex.LiveEnabled {
 		t.Fatal("OAuth capabilities must not depend on either enable switch or expose credential data")
 	}
 }

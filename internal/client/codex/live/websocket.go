@@ -30,7 +30,7 @@ func (h *Handler) HandleLiveWebsocket(c *gin.Context) {
 		return
 	}
 	defer r.finish()
-	r.fail(c, nil, nil, http.StatusBadRequest, "Start Codex Live over WebRTC with POST /v1/live. Join an existing call at /v1/live/{call_id}. Use /v1/realtime for a direct Realtime WebSocket.", "invalid_request_error", "realtime_webrtc_required", nil, nil)
+	r.fail(c, nil, nil, http.StatusBadRequest, "Start Codex Live over WebRTC with POST /v1/live. Join an existing call at /v1/live/{call_id}. Use /v1/realtime for a Realtime WebSocket. For project Live audio, use GET /v1/live/sessions without query parameters, then send session.start.", "invalid_request_error", "realtime_webrtc_required", nil, nil)
 }
 
 // HandleDirectWebsocket establishes a new native Realtime connection.
