@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexaudio"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexvideo"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
@@ -138,7 +139,7 @@ func (e *OpenAICompatExecutor) preparePayload(ctx context.Context, auth *cliprox
 		// Chat cannot represent a stored parent or a deadline. Select the
 		// endpoint before adapting collaboration history or building messages.
 		intent := openairesponses.InspectCompatRequest(req.Payload)
-		if intent.PreviousResponse || intent.Persistent {
+		if intent.PreviousResponse || intent.Persistent || codexaudio.HasAudio(req.Payload) {
 			target = openAICompatTarget{format: sdktranslator.FormatOpenAIResponse, endpoint: "/responses"}
 		} else {
 			updatedEffort = intent.EffortUpdated
@@ -204,6 +205,12 @@ func (e *OpenAICompatExecutor) preparePayload(ctx context.Context, auth *cliprox
 		}
 	}
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), target.format.String(), e.Identifier(), authority)
+	if err == nil && target.format == sdktranslator.FormatOpenAIResponse && codexaudio.MayContainAudio(body) {
+		baseURL, _ := e.resolveCredentials(auth)
+		if helps.UsesResponsesAudio(nil, baseURL) {
+			body, err = prepareCodexAudio(ctx, body, nil, baseURL)
+		}
+	}
 	if err == nil && target.nativeVideo {
 		if gjson.GetBytes(body, "stream").Bool() != streaming {
 			return target, nil, nil, statusErr{code: http.StatusBadRequest, skipAuthResult: true, msg: "native video stream setting conflicts with the requested transport"}

@@ -54,7 +54,11 @@ codex:
 
 可在用户消息的 `content` 数组中发送 `input_audio`，在 `audio_url` 放置以 `data:audio/mp4;base64,` 开头的 M4A 数据。先确认模型支持音频输入。录音会随请求发给上游，提交前请确认有权分享。
 
-有些录音虽然使用 `.m4a` 扩展名，实际内容却是带 ADTS 帧头的裸 AAC。Codex 执行器检查内联数据的帧头，在内存中把这类 AAC-LC 重新封装为 M4A，保留原始音频帧。无需安装外部工具或另开多媒体开关。已有 M4A、WAV 和外部链接保持原样，CPA 不会下载远程音频。HTTP、WebSocket 和上下文压缩共用处理逻辑。
+有些录音虽然使用 `.m4a` 扩展名，实际内容却是带 ADTS 帧头的裸 AAC。Codex 执行器检查内联数据的帧头，在内存中把这类 AAC-LC 重新封装为 M4A，保留原始音频帧。无需安装外部工具或另开多媒体开关。CPA 不会下载远程音频。HTTP、WebSocket 和上下文压缩共用处理逻辑。
+
+Chat Completions 的 `input_audio.data` 和 `input_audio.format` 会随文字按原顺序提交。Codex OAuth 及 OpenAI 官方 Responses 接口使用内联 `audio_url`，函数工具结果中的录音也按此格式转换。自定义 API Key 网关保留原有输入格式。若使用原始 PCM，请注明 `format.type=audio/pcm` 和真实的 `format.sample_rate`，仅支持 8,000 至 48,000 Hz、单声道、带符号的 16 位小端样本。
+
+[官方音频输入限制](https://developers.openai.com/api/reference/resources/responses/methods/create)为每段最长 20 分钟，包含前缀和 Base64 的完整 data URL 最多 50 MiB。CPA 检查可解析的 WAV、M4A、ADTS 和 PCM 时长。其余容器的时长、编解码器和模型支持情况由上游确认。超过限制时请将录音分段，避免自动截断。
 
 单个请求中待封装的 ADTS 数据解码后合计最多 64 MiB，最多 4096 段。格式须保持一致，每帧包含一个音频块。对于损坏、截断或本地无法封装的帧，建议从原始录音重新导出 M4A 或 WAV。更改文件名无法修复音频内容。
 

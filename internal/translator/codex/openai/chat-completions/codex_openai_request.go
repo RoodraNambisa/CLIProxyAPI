@@ -415,6 +415,12 @@ func (dst *chatInputWriter) writeMessage(role string, content gjson.Result) {
 					dst.WriteString(detail.Raw)
 				}
 				dst.WriteByte('}')
+			case "input_audio":
+				// The selected executor knows which audio shape the target accepts.
+				if role == "user" {
+					dst.separator()
+					dst.WriteString(part.Raw)
+				}
 			case "file":
 				if role != "user" {
 					continue

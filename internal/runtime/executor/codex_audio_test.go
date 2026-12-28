@@ -85,7 +85,12 @@ func TestCodexAudioOnWire(t *testing.T) {
 			cfg.ProxyURL = "direct"
 			cfg.Codex.BaseURL = server.URL
 			a := &auth.Auth{ID: t.Name(), Provider: "codex", Metadata: map[string]any{"access_token": "synthetic", "account_id": "test"}}
-			req := core.Request{Model: "gpt-5.4", Payload: codexAudioInput(false)}
+			payload := codexAudioInput(false)
+			if mode == "ws-stream" || mode == "compact" || mode == "http" {
+				payload = bytes.Replace(payload, []byte(`"audio_url":"data:audio/mp4;base64,`), []byte(`"format":"aac","data":"`), 1)
+			}
+			original := bytes.Clone(payload)
+			req := core.Request{Model: "gpt-5.4", Payload: payload}
 			opts := core.Options{SourceFormat: translator.FormatOpenAIResponse, OriginalRequest: req.Payload}
 			if mode == "compact" {
 				opts.Alt = "responses/compact"
@@ -107,7 +112,7 @@ func TestCodexAudioOnWire(t *testing.T) {
 			} else if _, err := exec.Execute(t.Context(), a, req, opts); err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(req.Payload, codexAudioInput(false)) {
+			if !bytes.Equal(req.Payload, original) {
 				t.Fatal("retry input changed")
 			}
 		})
@@ -134,9 +139,32 @@ func TestCodexAudioSteerAndLocalFailure(t *testing.T) {
 	if gjson.GetBytes(out, "previous_response_id").Str != "earlier" {
 		t.Error("lost parent ID")
 	}
-	_, err = prepareCodexAudio(ctx, codexAudioInput(true))
+	_, err = prepareCodexAudio(ctx, codexAudioInput(true), a, "")
 	var invalid statusErr
 	if !errors.As(err, &invalid) || invalid.StatusCode() != 400 || !invalid.SkipAuthResult() || !strings.Contains(err.Error(), "invalid_audio_data") || strings.Contains(err.Error(), "base64") {
 		t.Fatal("damaged audio should fail locally without affecting credential health or exposing attachment data")
+	}
+}
+
+func TestNativeResponsesAudioRouting(t *testing.T) {
+	cfg := &config.Config{}
+	exec := NewOpenAICompatExecutor("fixture", cfg)
+	raw := []byte(`{"model":"gpt-5.4","input":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAE=","format":"wav"}}]}]}`)
+	for _, base := range []string{"https://us.api.openai.com/v1", "https://api.example.invalid/v1"} {
+		a := &auth.Auth{Provider: "fixture", Attributes: map[string]string{"api_key": "test", "base_url": base}}
+		for _, stream := range []bool{true, false} {
+			target, _, body, err := exec.preparePayload(t.Context(), a, core.Request{Model: "gpt-5.4", Payload: raw}, core.Options{SourceFormat: translator.FormatOpenAIResponse}, "gpt-5.4", raw, stream)
+			if err != nil || target.endpoint != "/responses" {
+				t.Fatalf("audio lost: %v %s", err, target.endpoint)
+			}
+			part := gjson.GetBytes(body, "input.0.content.0")
+			if strings.HasPrefix(base, "https://us.") {
+				if part.Get("audio_url").Str != "data:audio/wav;base64,AAE=" {
+					t.Fatal("official URL missing")
+				}
+			} else if part.Get("input_audio.data").Str != "AAE=" {
+				t.Fatal("custom input changed")
+			}
+		}
 	}
 }

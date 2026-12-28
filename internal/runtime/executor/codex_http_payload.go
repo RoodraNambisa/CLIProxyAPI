@@ -112,7 +112,7 @@ func (e *CodexExecutor) prepareCodexHTTPPayload(
 	}
 
 	compat := helps.APIKeyModelIsCompat(req)
-	body, err = prepareCodexAudio(ctx, body)
+	body, err = prepareCodexAudio(ctx, body, auth, baseURL)
 	if err != nil {
 		return codexHTTPPayload{}, err
 	}

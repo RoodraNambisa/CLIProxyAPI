@@ -190,7 +190,7 @@ func (x *codexWSExchange) prepareBody(ctx context.Context, req cliproxyexecutor.
 	if err != nil {
 		return nil, nil, err
 	}
-	body, err = prepareCodexAudio(ctx, body)
+	body, err = prepareCodexAudio(ctx, body, auth, baseURL)
 	if err != nil {
 		return nil, nil, err
 	}
