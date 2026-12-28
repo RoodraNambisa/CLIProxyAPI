@@ -826,6 +826,10 @@ paths:
           in: header
           description: Exact upstream source, up to 2048 decoded bytes. Do not combine with source in the URL.
           schema: { type: string }
+        - name: X-CPA-Usage-Client-IP
+          in: header
+          description: Exact IPv4 or IPv6 address, up to 45 decoded bytes. Omit the legacy client_ip parameter. Verify client_ip_header_supported and client_ip_header_applied on every page.
+          schema: { type: string, maxLength: 60 }
         - name: X-CPA-Usage-Request-ID
           in: header
           description: Exact case-sensitive ID, up to 128 decoded bytes. Do not combine with request_id.
@@ -1702,6 +1706,7 @@ components:
         - source_header_supported
         - caller_filter_supported
         - request_id_header_supported
+        - client_ip_header_supported
         - request_path_supported
         - execution_filters_supported
         - websocket_filters_supported
@@ -1720,6 +1725,8 @@ components:
         caller_filter_applied: { type: boolean }
         request_id_header_supported: { type: boolean }
         request_id_header_applied: { type: boolean }
+        client_ip_header_supported: { type: boolean }
+        client_ip_header_applied: { type: boolean }
         request_path_supported: { type: boolean }
         execution_filters_supported: { type: boolean }
         websocket_filters_supported: { type: boolean }

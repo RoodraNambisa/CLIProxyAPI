@@ -52,6 +52,7 @@ func (reports UsageReports) GetUsageDetails(c *gin.Context) {
 		c.Status(http.StatusRequestTimeout)
 		return
 	}
+	page.ClientIPHeaderApplied = query.ClientIP != "" && c.GetHeader(usageClientIPHeader) != ""
 	page.RequestIDHeaderApplied = query.RequestID != "" && c.GetHeader(usageRequestIDHeader) != ""
 	var hasMedia, hasIdentities, hasLegacyRoute bool
 	for i := range page.Items {

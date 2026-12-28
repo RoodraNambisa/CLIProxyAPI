@@ -1,6 +1,8 @@
 package management
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -48,5 +50,32 @@ func TestSharedUsageColumnsVersionedField(t *testing.T) {
 	restored, err = config.LoadConfig(h.settings.path)
 	if err != nil || len(restored.ManagementUI.UsageDetailColumns) != 0 {
 		t.Fatal(err)
+	}
+}
+
+func TestSharedUsageColumnsCapacity(t *testing.T) {
+	const path = "/config/management-ui/usage-detail-columns"
+	_, router := configFieldRouter(t, "port: 8317\n"+configFieldTail, false)
+	get := configFieldRequest(router, "GET", "/config", "")
+	requireConfigFieldStatus(t, get, http.StatusOK)
+	var capabilities struct {
+		Limit int `json:"usage-detail-columns-limit"`
+	}
+	if err := json.Unmarshal(get.Body.Bytes(), &capabilities); err != nil || capabilities.Limit != config.MaxUsageDetailColumns || capabilities.Limit < 65 {
+		t.Fatal("expected room for all columns and preserved identifiers")
+	}
+	columns := []string{"client_ip"}
+	for i := 1; i < capabilities.Limit; i++ {
+		columns = append(columns, fmt.Sprintf("field_%d", i))
+	}
+	body, _ := json.Marshal(columns)
+	saved := configFieldRequest(router, "PUT", path, string(body), get.Header().Get("ETag"))
+	requireConfigFieldStatus(t, saved, http.StatusOK)
+	over, _ := json.Marshal(append(columns, "extra"))
+	rejected := configFieldRequest(router, "PUT", path, string(over), saved.Header().Get("ETag"))
+	requireConfigFieldStatus(t, rejected, http.StatusUnprocessableEntity)
+	current := configFieldRequest(router, "GET", path, "")
+	if !strings.Contains(current.Body.String(), string(body)) {
+		t.Fatal("rejected update changed column settings")
 	}
 }

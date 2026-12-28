@@ -66,7 +66,8 @@ management-ui:
   credential-traffic: true
   # Show estimated cumulative USD costs for credentials on the current page.
   credential-usage-cost: false
-  # Shared request-detail column IDs. Omit or use [] for the default view.
+  # Up to 128 unique request-detail column IDs. Omit or use [] for the default view.
+  # Add client_ip to show recorded client addresses in the list.
   # usage-detail-columns: [timestamp, model, reasoning, effective_service_tier, service_tier_source, response_service_tier, result, latency, total_tokens]
 
 # Management API settings

@@ -2,6 +2,9 @@ package config
 
 import "fmt"
 
+// MaxUsageDetailColumns includes identifiers reserved by newer panels.
+const MaxUsageDetailColumns = 128
+
 // ManagementUIConfig controls shared presentation preferences without changing admission policies.
 // Live traffic panels default to visible. Cumulative credential costs default to hidden.
 type ManagementUIConfig struct {
@@ -15,8 +18,8 @@ type ManagementUIConfig struct {
 
 func (ui ManagementUIConfig) validateDetailColumns() error {
 	const path = "management-ui.usage-detail-columns"
-	if len(ui.UsageDetailColumns) > 64 {
-		return fmt.Errorf("%s accepts up to 64 columns", path)
+	if len(ui.UsageDetailColumns) > MaxUsageDetailColumns {
+		return fmt.Errorf("%s accepts up to %d columns", path, MaxUsageDetailColumns)
 	}
 	if len(ui.UsageDetailColumns) == 0 {
 		return nil

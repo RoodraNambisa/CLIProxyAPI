@@ -46,6 +46,7 @@ type configResponse struct {
 	AvailableModelsSupported                  bool   `json:"available-models-supported"`
 	ConfigFieldsSupported                     bool   `json:"config-fields-supported"`
 	UsageDetailColumnsSupported               bool   `json:"usage-detail-columns-supported"`
+	UsageDetailColumnsLimit                   int    `json:"usage-detail-columns-limit,omitempty"`
 	CredentialUsageCostSupported              bool   `json:"credential-usage-cost-supported"`
 	UsageMemoryRetentionSupported             bool   `json:"usage-memory-retention-supported"`
 	MultiDocumentSupported                    bool   `json:"yaml-multi-document-supported"`
@@ -112,11 +113,13 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	snapshot.UsageStatisticsMemoryMaxDetails, snapshot.UsageStatisticsMemoryRetentionDays = cfg.UsageMemoryLimits()
 	snapshot.UsageStatisticsPersistenceEnabled = new(cfg.UsageStatisticsPersistence())
 	var realtimeModels []registry.CodexRealtimeCapability
+	var columnLimit int
 	role := "proxy"
 	if h.sentinelOnly {
 		role = "sentinel-solver"
 	} else {
 		realtimeModels = registry.CodexRealtimeCapabilities()
+		columnLimit = config.MaxUsageDetailColumns
 	}
 	manager := h.routingSnapshot().manager
 	imageDefaults := config.ImagesConfig{}
@@ -136,6 +139,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		AvailableModelsSupported:        !h.sentinelOnly,
 		ConfigFieldsSupported:           true,
 		UsageDetailColumnsSupported:     !h.sentinelOnly,
+		UsageDetailColumnsLimit:         columnLimit,
 		CredentialUsageCostSupported:    !h.sentinelOnly,
 		UsageMemoryRetentionSupported:   true,
 		MultiDocumentSupported:          true,

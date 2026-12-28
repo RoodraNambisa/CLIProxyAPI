@@ -138,7 +138,7 @@ func MaskSensitiveHeaderValue(key, value string) string {
 	switch {
 	case lowerKey == "x-codex-turn-state", lowerKey == "cookie", lowerKey == "set-cookie",
 		lowerKey == "x-cpa-usage-search", lowerKey == "x-cpa-usage-session", lowerKey == "x-cpa-usage-source",
-		lowerKey == "x-cpa-usage-request-id":
+		lowerKey == "x-cpa-usage-request-id", lowerKey == "x-cpa-usage-client-ip":
 		return "[REDACTED]"
 	case lowerKey == "sec-websocket-protocol":
 		return maskRealtimeAuthSubprotocols(value)

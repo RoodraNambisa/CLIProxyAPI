@@ -3,6 +3,7 @@ package management
 import (
 	"encoding/base64"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ const (
 	usageSearchHeader          = "X-CPA-Usage-Search"
 	usageSourceHeader          = "X-CPA-Usage-Source"
 	usageRequestIDHeader       = "X-CPA-Usage-Request-ID"
+	usageClientIPHeader        = "X-CPA-Usage-Client-IP"
 	maxUsageSourceBytes        = 2048
 	maxUsageSessionBytes       = 256 // Matches session.explicitID at collection time.
 )
@@ -54,6 +56,28 @@ func decodeUsageFilter(values []string, maxBytes int) (string, bool) {
 	return id, true
 }
 
+// Keep the legacy query parameter for existing clients. A header always
+// requires one address and cannot silently fall back to a URL value.
+func parseUsageClientIP(c *gin.Context) (string, bool) {
+	headers := c.Request.Header.Values(usageClientIPHeader)
+	if len(headers) == 0 {
+		return strings.TrimSpace(c.Query("client_ip")), true
+	}
+	if _, inURL := c.GetQueryArray("client_ip"); inURL {
+		return "", false
+	}
+	const maxAddressBytes = 45 // IPv6 with an embedded dotted IPv4 address
+	raw, ok := decodeUsageFilter(headers, maxAddressBytes)
+	if !ok {
+		return "", false
+	}
+	ip, err := netip.ParseAddr(raw)
+	if err != nil || ip.Zone() != "" {
+		return "", false
+	}
+	return ip.Unmap().String(), true
+}
+
 func parseUsageDetailQuery(c *gin.Context) (usage.DetailQuery, bool) {
 	timeRange, ok := parseUsageTimeRange(c)
 	if !ok {
@@ -63,6 +87,11 @@ func parseUsageDetailQuery(c *gin.Context) (usage.DetailQuery, bool) {
 	if !ok {
 		return usage.DetailQuery{}, false
 	}
+	clientIP, ok := parseUsageClientIP(c)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid client_ip"})
+		return usage.DetailQuery{}, false
+	}
 	query := usage.DetailQuery{
 		ImageAggregationRole:  strings.TrimSpace(c.Query("image_aggregation_role")),
 		ImageAggregationBatch: strings.TrimSpace(c.Query("image_aggregation_batch")),
@@ -70,7 +99,7 @@ func parseUsageDetailQuery(c *gin.Context) (usage.DetailQuery, bool) {
 		Model:                 strings.TrimSpace(c.Query("model")),
 		AuthIndex:             strings.TrimSpace(c.Query("auth_index")),
 		Source:                strings.TrimSpace(c.Query("source")),
-		ClientIP:              strings.TrimSpace(c.Query("client_ip")),
+		ClientIP:              clientIP,
 		RequestPath:           strings.TrimSpace(c.Query("request_path")),
 		TimeRange:             timeRange,
 		SortBy:                sortBy,

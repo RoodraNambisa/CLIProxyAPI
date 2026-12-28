@@ -37,6 +37,7 @@
 | 想查什么 | 传入的条件 |
 | --- | --- |
 | 请求、会话、账号或渠道 | 请求头 `X-CPA-Usage-Search`，取一个去除首尾空白的 UTF-8 字符串，使用无填充 Base64URL 编码。原文上限 256 字节 |
+| 客户端 IP | 综合搜索可以输入部分地址。精确匹配时，将完整 IPv4 或 IPv6 地址按无填充 Base64URL 编码后放入请求头 `X-CPA-Usage-Client-IP`，原文最多 45 字节 |
 | 已知完整 CPA 日志请求 ID | 优先使用 `X-CPA-Usage-Request-ID` 请求头，原文最长 128 字节，使用无填充 Base64URL 编码。区分大小写，精确匹配，使用已有索引 |
 | 哪个客户端在调用 | 用 `GET /usage/facets?kind=caller&limit=100` 获取候选，将选中项的 `value` 原样传给 `caller_id`，显示时使用 `label`。查询候选可用同一搜索请求头 |
 | 哪个上游凭证处理 | `auth_index` 精确匹配明细上的凭证。综合搜索也检查各次重试保留下来的凭证索引 |
@@ -50,6 +51,10 @@
 一条记录只需匹配关键词涉及的任一字段，其他筛选条件必须同时满足。筛选完成后才分页。明细中的调用密钥均以脱敏标签返回，筛选时使用候选项的 `value`。带有 `source_masked: true` 的来源只供展示，不能作为精确 `source` 回传或用来推断上游凭证名称。同一邮箱可以对应多个凭证。
 
 先检查 `search_supported`、`caller_filter_supported`、`request_id_supported` 和 `source_header_supported`。使用综合搜索、调用密钥或来源请求头时，每页分别核对 `search_applied`、`caller_filter_applied`、`source_header_applied`。精确查找 CPA 日志请求 ID 时，逐条核对原始 `request_id`，客户端或上游的 ID 不可替代。未通过校验时丢弃该页并暂停导出，避免旧服务或代理忽略筛选条件。
+
+服务端按入口代理配置确定客户端 IP。明细中的 `client_ip` 可能是反向代理地址。旧记录可能没有此值。精确筛选优先使用请求头，逐页核对 `client_ip_header_supported`、`client_ip_header_applied` 和每条记录的地址。旧服务可用 `client_ip` 查询参数，访问日志可能保留该值。重复发送请求头、同时传入查询参数、在请求头中指定端口或区域标识都会返回 400。
+
+面板默认隐藏客户端 IP 列，可以在单条请求中查看并复制地址。请求明细导出需要单独勾选才包含地址。共享列设置 `management-ui.usage-detail-columns` 保留其他版本的列标识。`GET /config` 中的 `usage-detail-columns-limit` 表示可保存的列数上限，当前为 128，未声明时按 64 处理。
 
 精确查找时，如 `request_id_header_supported` 为真，使用请求头并核对 `request_id_header_applied`。旧后端只声明 `request_id_supported` 时仍可用 `request_id` 查询参数查找公开 ID。两种方式同时指定会返回 400。
 

@@ -108,6 +108,8 @@ type DetailPage struct {
 	RequestIDSupported        bool   `json:"request_id_supported"`
 	RequestIDHeaderSupported  bool   `json:"request_id_header_supported"`
 	RequestIDHeaderApplied    bool   `json:"request_id_header_applied,omitempty"`
+	ClientIPHeaderSupported   bool   `json:"client_ip_header_supported"`
+	ClientIPHeaderApplied     bool   `json:"client_ip_header_applied,omitempty"`
 	RequestPathSupported      bool   `json:"request_path_supported"`
 	ExecutionFiltersSupported bool   `json:"execution_filters_supported"`
 	WebsocketFiltersSupported bool   `json:"websocket_filters_supported"`
@@ -350,6 +352,7 @@ func newDetailPage(items []DetailEntry, total, offset, limit int) DetailPage {
 		SearchSupported: true, CallerFilterSupported: true, SourceHeaderSupported: true,
 		RequestIDSupported:        true,
 		RequestIDHeaderSupported:  true,
+		ClientIPHeaderSupported:   true,
 		RequestPathSupported:      true,
 		ExecutionFiltersSupported: true,
 		WebsocketFiltersSupported: true,
