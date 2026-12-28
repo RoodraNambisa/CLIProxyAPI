@@ -40,6 +40,7 @@ func requestCallOwner(c *gin.Context) (callOwner, bool) {
 
 type liveCall struct {
 	project         *projectCall
+	allowBackend    func(string) bool
 	control         *autoControl
 	usage           *sessionUsage
 	mediaDone       <-chan struct{}

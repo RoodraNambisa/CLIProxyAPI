@@ -18,15 +18,28 @@ import (
 // it. An attach is always subordinate to that ownership and is never a start.
 type projectCall struct {
 	primary           bool
+	policy            livePolicy
 	realtime          *realtimeSelection
 	model, delegation string
 }
 
-func (p *projectCall) allows(data []byte) bool {
-	if p != nil && p.realtime != nil {
+func (h *Handler) bindProject(call *liveCall) {
+	m := h.manager
+	lease, model := call.lease, call.project.model
+	call.allowBackend = func(backend string) bool {
+		return m.ProjectMediaAllowed(lease.Context(), lease, model, backend)
+	}
+}
+
+func (call *liveCall) allows(data []byte) bool {
+	p := call.project
+	if p == nil {
+		return false
+	}
+	if p.realtime != nil {
 		return p.realtime.allows(data, nil)
 	}
-	return p != nil && validProjectCommand(data, p.delegation)
+	return p.policy.allowsCommand(data, p.delegation, call.allowBackend)
 }
 
 type controlEvidence struct {
@@ -180,7 +193,7 @@ func pipeProjectControl(ctx context.Context, peer, upstream *websocket.Conn, cal
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		cancel(readProjectCommands(peer, func(data []byte) error { return upstream.WriteMessage(websocket.TextMessage, data) }, call.project.allows))
+		cancel(readProjectCommands(peer, func(data []byte) error { return upstream.WriteMessage(websocket.TextMessage, data) }, call.allows))
 	}()
 	err := copyWebsocket(peer, upstream, nil, cancel, &realtimeCapture{usage: call.usage}, false)
 	cancel(err)

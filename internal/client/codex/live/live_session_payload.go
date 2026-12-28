@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
 const (
@@ -69,11 +69,15 @@ func liveString(raw json.RawMessage) string {
 }
 
 type liveSessionPayload struct {
+	policy                   livePolicy
 	session                  map[string]json.RawMessage
 	offer, delegation, model string
 }
 
 func parseLiveSession(body []byte) (liveSessionPayload, error) {
+	return projectSource{}.parseOffer(body, config.MultimediaConfig{})
+}
+func (src projectSource) parseOffer(body []byte, features config.MultimediaConfig) (liveSessionPayload, error) {
 	var p liveSessionPayload
 	root := liveFields(body, "session", "transport")
 	transport := liveFields(root["transport"], "type", "sdp")
@@ -85,12 +89,19 @@ func parseLiveSession(body []byte) (liveSessionPayload, error) {
 		return p, errLiveTooLarge
 	}
 	p.session = liveFields(root["session"], "model", "instructions", "audio", "voice", "language", "standby", "turn_detection", "output_modalities", "max_output_tokens", "truncation", "temperature", "metadata", "delegation", "input", "safety_identifier", "wake_policy", "speech_eagerness", "store", "client", "triggers")
+	if src.ref != nil {
+		p.session = liveFields(root["session"], "delegation", "store", "client")
+		if root["session"] == nil {
+			p.session = make(map[string]json.RawMessage)
+		}
+	}
 	if !validLiveOptions(p.session) {
 		return p, errors.New("Invalid or unsupported Live session options")
 	}
-	p.model = liveString(p.session["model"])
-	if !auth.IsProjectLiveModel(p.model) {
-		return p, errors.New("Live sessions require session.model gpt-live-1.1 or gpt-live-1.2")
+	var err error
+	p.policy, p.model, p.delegation, err = src.settings(p.session, features)
+	if err != nil {
+		return p, err
 	}
 	if raw := p.session["audio"]; raw != nil {
 		audio := liveFields(raw, "input", "output", "voice")
@@ -99,49 +110,7 @@ func parseLiveSession(body []byte) (liveSessionPayload, error) {
 			return p, errors.New("Unsupported Live audio option, WebRTC negotiates audio formats through SDP")
 		}
 	}
-	if raw := p.session["delegation"]; raw != nil {
-		if !bytes.Equal(raw, []byte("null")) {
-			model, ok := projectDelegation(raw, "", false)
-			if !ok {
-				return p, errors.New("Expected client delegation or a configured Responses backend")
-			}
-			p.delegation = model
-		}
-	}
 	return p, nil
-}
-
-// Updates may omit the model, but cannot select a different project backend.
-func liveBackendModel(responses map[string]json.RawMessage, bound string) string {
-	if responses == nil {
-		return ""
-	}
-	if rawTools := responses["tools"]; rawTools != nil {
-		var tools []json.RawMessage
-		if json.Unmarshal(rawTools, &tools) != nil {
-			return ""
-		}
-		for _, tool := range tools {
-			if liveString(liveFields(tool, "type")["type"]) != "web_search" {
-				return ""
-			}
-		}
-	}
-	if choice := responses["tool_choice"]; choice != nil {
-		switch liveString(choice) {
-		case "auto", "none", "required":
-		default:
-			return ""
-		}
-	}
-	if responses["model"] == nil {
-		return bound
-	}
-	model := liveString(responses["model"])
-	if strings.TrimSpace(model) != model || (bound != "" && model != bound) {
-		return ""
-	}
-	return model
 }
 
 func marshalLiveSession(session any, sdp string) ([]byte, error) {

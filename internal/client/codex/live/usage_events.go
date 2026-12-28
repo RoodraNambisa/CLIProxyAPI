@@ -88,6 +88,7 @@ func (f *usageFrame) complete(meter *sessionUsage) {
 type usageEvent struct {
 	eventID   [sha256.Size]byte
 	kind      string
+	backend   string
 	id        [sha256.Size]byte
 	delegated bool
 	detail    usage.Detail
@@ -103,7 +104,7 @@ type liveDuration struct {
 func usageEventType(kind string) bool {
 	switch kind {
 	case "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.failed", "error",
-		"response.created", "response.done", "response.event",
+		"response.created", "response.done", "response.event", "decision.event", "session.updated",
 		"session.started", "session.paused", "session.resumed", "session.usage.updated", "session.closed":
 		return true
 	}
@@ -125,7 +126,21 @@ func parseUsageEvent(data []byte) (usageEvent, bool) {
 	switch kind {
 	case "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.failed", "error":
 		return usageEvent{}, false
-	case "session.started":
+	case "decision.event":
+		if e.eventID == ([sha256.Size]byte{}) || gjson.GetBytes(data, "event.type").Str != "decision.completed" {
+			return usageEvent{}, false
+		}
+		e.delegated = true
+		e.id = sha256.Sum256([]byte("decision:" + gjson.GetBytes(data, "event_id").Str))
+		e.detail, e.status = realtimeTokens(gjson.GetBytes(data, "event.decision.usage"))
+		e.detail.ResponseModel = usageModel(gjson.GetBytes(data, "event.decision.model").Str)
+	case "session.updated", "session.started":
+		for _, kind := range []string{"responses", "decisions"} {
+			if name := usageModel(gjson.GetBytes(data, "session.delegation."+kind+".model").Str); name != "" {
+				e.backend = name
+				break
+			}
+		}
 		e.detail.ResponseModel = usageModel(gjson.GetBytes(data, "session.model").Str)
 		e.standby = gjson.GetBytes(data, "session.wake_policy.type").Str == "speech"
 	case "session.paused", "session.resumed":
@@ -235,7 +250,7 @@ func realtimeTokens(u gjson.Result) (usage.Detail, string) {
 		d.TotalTokens = d.InputTokens + d.OutputTokens
 	}
 	assign(&d.CachedTokens, count(input, "cached_tokens"))
-	assign(&d.CacheCreationTokens, count(input, "cache_creation_tokens"))
+	assign(&d.CacheCreationTokens, count(input, "cache_creation_tokens", "cache_write_tokens"))
 	if !assign(&d.ReasoningTokens, count(output, "reasoning_tokens")) {
 		assign(&d.ReasoningTokens, count(u, "reasoning_tokens"))
 	}

@@ -20,6 +20,7 @@ type projectReference struct {
 	meter            *sessionUsage
 	claimed          bool
 	timer            *time.Timer
+	expires          time.Time
 }
 type projectReferences struct {
 	mu     sync.Mutex
@@ -41,6 +42,7 @@ func (s *projectReferences) put(ref *projectReference, ttl time.Duration) error 
 		s.items = make(map[string]*projectReference)
 	}
 	s.items[ref.key] = ref
+	ref.expires = time.Now().Add(ttl)
 	ref.timer = time.AfterFunc(ttl, func() { s.remove(ref) })
 	return nil
 }
@@ -65,7 +67,7 @@ func (s *projectReferences) claim(key string, owner callOwner) (*projectReferenc
 	if ref.claimed {
 		return nil, true
 	}
-	if !ref.timer.Stop() {
+	if !time.Now().Before(ref.expires) || !ref.timer.Stop() {
 		return nil, false
 	}
 	ref.claimed = true
@@ -80,6 +82,7 @@ func (s *projectReferences) release(ref *projectReference) {
 	defer s.mu.Unlock()
 	if s.items[ref.key] == ref {
 		ref.claimed = false
+		ref.expires = time.Now().Add(callSessionLifetime)
 		ref.timer.Reset(callSessionLifetime)
 	}
 }
@@ -113,11 +116,19 @@ func (h *Handler) claimProject(c *gin.Context, ctx context.Context, id string, o
 				h.directProjects.release(ref)
 				return nil, nil, err
 			}
-			return &liveCall{lease: lease, owner: owner, project: ref.project, usage: ref.meter, id: key}, func() { lease.Close(); h.directProjects.release(ref) }, nil
+			call := &liveCall{lease: lease, owner: owner, project: ref.project, usage: ref.meter, id: key}
+			h.bindProject(call)
+			return call, func() { lease.Close(); h.directProjects.release(ref) }, nil
 		}
 	}
 	if busy {
 		return nil, nil, &projectFailure{status: 409, code: "live_session_busy", message: "The Live sideband is already in use"}
 	}
 	return nil, nil, &projectFailure{status: 404, code: "live_session_not_found", message: "Live session not found"}
+}
+
+func (s *projectReferences) available() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.closed && len(s.items) < maxStoredCalls
 }

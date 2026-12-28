@@ -128,7 +128,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	} else {
 		projectModels = registry.ProjectMediaCapabilities()
 		liveModels = []string{coreauth.OpenAILiveVoiceModel, coreauth.OpenAILiveModel}
-		liveExtensions = []string{"attach"}
+		liveExtensions = []string{"attach", "tools", "connections", "storage"}
 		realtimeModels = registry.CodexRealtimeCapabilities()
 		columnLimit = config.MaxUsageDetailColumns
 	}

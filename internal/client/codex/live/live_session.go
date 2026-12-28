@@ -23,7 +23,10 @@ import (
 // One offer may be billable. Bind its exact lease before opening a control
 // connection, and never create a replacement offer after a failed attach.
 func (h *Handler) HandleLiveSession(c *gin.Context) {
-	runtime, admission, owner := h.beginProjectSession(c)
+	h.projectLiveWebRTC(c, false)
+}
+func (h *Handler) projectLiveWebRTC(c *gin.Context, fork bool) {
+	runtime, admission, owner, src := h.beginLiveStart(c, fork)
 	if admission == nil {
 		return
 	}
@@ -31,6 +34,10 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 	ctx, cancel := runtime.base.GetContextWithCancel(h, c, admission.ctx)
 	defer cancel()
 	fail := func(status int, code, message string) { liveSessionError(c, ctx, status, code, message) }
+	if fork && c.Request.URL.RawQuery != "" {
+		fail(400, "invalid_live_request", "Use a Live endpoint without query parameters")
+		return
+	}
 	if kind, _, errType := mime.ParseMediaType(c.GetHeader("Content-Type")); errType != nil || kind != "application/json" {
 		fail(http.StatusUnsupportedMediaType, "invalid_live_request", "Live sessions require application/json")
 		return
@@ -42,7 +49,7 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 	body, err := readLiveEnvelope(c.Request.Body)
 	var payload liveSessionPayload
 	if err == nil {
-		payload, err = parseLiveSession(body)
+		payload, err = src.parseOffer(body, runtime.features)
 	}
 	if err != nil {
 		status, message := http.StatusBadRequest, "Invalid Live session JSON"
@@ -59,19 +66,23 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 		fail(http.StatusBadRequest, "invalid_live_offer", "Expected a WebRTC offer with Opus audio and optional sending H.264 video")
 		return
 	}
-	if payload.model == auth.OpenAILiveVoiceModel {
-		for _, m := range clientOffer.MediaDescriptions {
-			if m.MediaName.Media == "video" {
-				fail(http.StatusBadRequest, "live_video_unsupported", "Live 1.1 accepts audio only")
-				return
-			}
-		}
+	if err := payload.policy.permissions(payload.session); err != nil {
+		fail(400, "invalid_live_permissions", err.Error())
+		return
+	}
+	if payload.policy.stored && !h.archive.available() {
+		fail(503, "live_archive_full", "Stored session registry is at capacity")
+		return
+	}
+	if !validLiveTrackModel(clientOffer, payload.model) {
+		fail(http.StatusBadRequest, "live_video_unsupported", "Live 1.1 accepts audio only")
+		return
 	}
 	if runtime.mediaError != nil {
 		fail(http.StatusServiceUnavailable, "live_media_unavailable", "Live media configuration is unavailable")
 		return
 	}
-	lease, failure := h.acquireProjectMedia(c, ctx, auth.ProjectMediaRequest{Model: payload.model, Delegation: payload.delegation, Body: body})
+	lease, failure := h.acquireProjectMedia(c, ctx, src.request(payload.model, payload.delegation, body))
 	if failure != nil {
 		if failure.retry != "" && ctx.Err() == nil {
 			c.Header("Retry-After", failure.retry)
@@ -79,11 +90,12 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 		fail(failure.status, failure.code, failure.message)
 		return
 	}
-	setup := &projectRTCSetup{runtime: runtime, admission: admission, owner: owner, lease: lease}
+	setup := &projectRTCSetup{src: src, runtime: runtime, admission: admission, owner: owner, lease: lease}
 	h.exchangeLive(c, ctx, setup, payload, clientOffer)
 }
 
 type projectRTCSetup struct {
+	src       projectSource
 	runtime   *handlerRuntime
 	admission *liveAdmission
 	owner     callOwner
@@ -99,9 +111,12 @@ func (h *Handler) exchangeLive(c *gin.Context, ctx context.Context, session *pro
 	var valid bool
 	var media *pionMediaSession
 	var registered *liveCall
-	var detached *projectReference
+	var detached, stored *projectReference
 	delivered := false
 	defer func() {
+		if !delivered && stored != nil {
+			h.archive.remove(stored)
+		}
 		if !delivered && detached != nil {
 			h.directProjects.remove(detached)
 		}
@@ -113,7 +128,7 @@ func (h *Handler) exchangeLive(c *gin.Context, ctx context.Context, session *pro
 		}
 	}()
 	selected := lease.CloneAuth()
-	target, ok := liveSessionURL(selected.Attributes["base_url"])
+	target, ok := projectURL(selected.Attributes["base_url"], session.src.path())
 	if !ok {
 		fail(http.StatusServiceUnavailable, "live_provider_unavailable", "Invalid Live provider base URL")
 		return
@@ -154,7 +169,9 @@ func (h *Handler) exchangeLive(c *gin.Context, ctx context.Context, session *pro
 			return
 		}
 	}
-	payload.session["model"], _ = json.Marshal(lease.Model())
+	if session.src.ref == nil {
+		payload.session["model"], _ = json.Marshal(lease.Model())
+	}
 	outbound, err := marshalLiveSession(payload.session, payload.offer)
 	if err != nil {
 		fail(http.StatusRequestEntityTooLarge, "invalid_live_request", errLiveTooLarge.Error())
@@ -192,9 +209,15 @@ func (h *Handler) exchangeLive(c *gin.Context, ctx context.Context, session *pro
 		fail(http.StatusBadGateway, "invalid_live_answer", "Invalid Live answer size")
 		return
 	}
-	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{model: payload.model, delegation: payload.delegation}}
+	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{policy: payload.policy, model: payload.model, delegation: payload.delegation}}
+	h.bindProject(call)
 	if reservation != nil && !reservation.holdID(call.id) {
 		fail(503, "live_session_conflict", "Session ID already in use")
+		return
+	}
+	stored, err = h.rememberStored(id, call)
+	if err != nil {
+		fail(503, "live_session_conflict", "Stored session could not be registered")
 		return
 	}
 	if automatic && callIDPattern.MatchString(id) {

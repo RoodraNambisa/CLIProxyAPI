@@ -74,6 +74,12 @@ func (s *Server) setupRoutes() {
 	// Media setup has smaller limits than inference. Avoid buffering uploaded
 	// media in request capture or the general-purpose decompressor.
 	media := s.engine.Group("/v1", AuthMiddleware(s.accessManager, s.handlers.AuthManager))
+	for _, path := range []string{"/live/connections", "/live/connections/:connection_id"} {
+		media.POST(path, middleware.RequestBodyDecodingMiddleware(codexlive.MaxLiveEnvelope), s.proxyReadinessMiddleware(), s.codexLive.HandleProjectConnection)
+	}
+	media.GET("/live/sessions/:session_id/content", s.proxyReadinessMiddleware(), s.codexLive.HandleProjectContent)
+	media.GET("/live/sessions/:session_id/fork", s.proxyReadinessMiddleware(), s.codexLive.HandleProjectForkWebsocket)
+	media.POST("/live/sessions/:session_id/fork", middleware.RequestBodyDecodingMiddleware(codexlive.MaxLiveEnvelope), s.proxyReadinessMiddleware(), s.codexLive.HandleProjectForkWebRTC)
 	media.GET("/live/sessions/:session_id/attach", s.proxyReadinessMiddleware(), s.codexLive.HandleProjectAttach)
 	media.GET("/live/sessions", s.proxyReadinessMiddleware(), s.codexLive.HandleProjectLiveWebsocket)
 	media.POST("/live/sessions", middleware.RequestBodyDecodingMiddleware(codexlive.MaxLiveEnvelope), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware(), s.codexLive.HandleLiveSession)

@@ -138,7 +138,7 @@ func (a *autoControl) join(c *gin.Context, r *liveRequest, ctx context.Context, 
 			link.writer.Lock()
 			defer link.writer.Unlock()
 			return link.conn.WriteMessage(websocket.TextMessage, data)
-		}, call.project.allows)
+		}, call.allows)
 	} else if err == nil {
 		err = copyWebsocket(peer, conn, nil, cancel, &r.capture, true)
 	}

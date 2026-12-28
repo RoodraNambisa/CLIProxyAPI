@@ -55,6 +55,8 @@ type Handler struct {
 	mediaLimiter     mediaSessionLimiter
 	projectControl   projectControlCache
 	directProjects   projectReferences
+	archive          projectReferences
+	tickets          projectReferences
 }
 
 func NewHandler(cfg *config.Config, manager *auth.Manager) *Handler {
@@ -136,6 +138,8 @@ func (h *Handler) Close() {
 	h.liveSessions.close()
 	h.realtimeCalls.close()
 	h.directProjects.close()
+	h.archive.close()
+	h.tickets.close()
 	h.clientSecrets.close()
 	h.mediaLimiter.close()
 }

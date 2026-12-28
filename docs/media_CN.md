@@ -27,6 +27,9 @@ Codex 客户端用 API Key 登录 CPA 时，密钥用于访问 CPA。普通 Resp
 multimedia:
   codex-video: false
   live-sessions: false
+  live-tools: false
+  live-connections: false
+  live-storage: false
   realtime: false
   realtime-client-secrets: false
   audio: false
@@ -233,7 +236,7 @@ curl --fail-with-body "$base/audio/transcriptions" -H "Authorization: Bearer $CP
 
 1. 等到 `session.started` 后再发送音频。握手升级成功仅表示连到了 CPA。CPA 读取首条消息、连接上游、等待上游确认这三个阶段各有 30 秒的时限，不限制已建立的通话时长。首条消息和启动确认各不超过 256 KiB。
 2. 将示例格式的单声道 24 kHz 小端 PCM16 音频按完整采样分块，编码为 Base64 后通过 `{"type":"session.input_audio.append","audio":"AAAAAA=="}` 发送。示例数据为静音，替换为自己的采样，不带 WAV 文件头。按顺序解码 `session.output_audio.delta` 的 `delta`。可按[音频格式说明](https://developers.openai.com/api/docs/guides/voice-websockets?api=live)选择 16 kHz PCM 或 8 kHz G.711。CPA 不转码。启动后的客户端消息最大 24 MiB，`session.update` 最大 256 KiB。
-3. 要使用上游 Responses 后端，可把 `delegation` 换成 `{"type":"responses","responses":{"model":"gpt-6-luna","tools":[{"type":"web_search"}]}}`。使用已获授权的模型，工具可省略。当前仅支持 `web_search`。通过 `session.update` 更新委派指令时，保持原委派类型和模型。一个连接只启动一次。更换模型、凭证或委派方式需要重新建连。
+3. 要使用上游 Responses 后端，可把 `delegation` 换成 `{"type":"responses","responses":{"model":"gpt-6-luna","tools":[{"type":"web_search"}]}}`。使用已获授权的模型，工具可省略。默认允许基本 `web_search`。更多工具和模型切换需要打开下方扩展。一个连接只启动一次。更换模型、凭证或委派方式需要重新建连。
 4. 发送 `{"type":"session.close"}` 后等待 `session.closed`，保存最终用量再断开。升级后若收到 `error`，检查 `error.code` 和 `error.client_event_id`。上游握手被拒绝时，`error.status` 包含 HTTP 状态码，CPA 不自动重试或改走其他接口。
 
 ### WebRTC 音视频
@@ -278,6 +281,46 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 - `gpt-live-1.1` 支持语音。`gpt-live-1.2` 还支持 WebRTC 视频。新建会话可以设置 `input`、`speech_eagerness`、`wake_policy`、`audio.output.gain_db`（−12 至 12）及客户端委派。WebRTC 的 `client.data_channel` 用于限制前端可收发的事件。
 - 上游附加时可能重放最近 3 秒的事件，包括输入、输出音频。自动计量只读取用量相关事件，不保存录音。应用执行工具前也要按 `event_id` 去重，避免重新加入后再次执行。
 - 纯直连在信令完成后释放请求名额。未加入的归属记录保留一小时，服务重启会清空。未收到可用事件的记录到期后标记未知。建议在应用结束通话前发送 `session.close`，等到 `session.closed` 再挂断。
+
+### 工具与委派
+
+启用 `multimedia.live-tools` 后，可在项目 Live 的 `session.delegation.responses.tools` 中传入函数、网页搜索、文件搜索、代码解释器、图片生成、MCP 和工具搜索。请只向受信任的调用方开放。上游托管工具可能另收费用，MCP 可将数据发往第三方。CPA 仅转发协议，不在本机执行工具。MCP 服务器地址必须使用 HTTPS，不接受内嵌身份信息、查询串、`authorization` 或自定义 `headers`。
+
+示例中的 `weather` 由应用处理。收到完成的函数调用后，核对工具名、参数和调用权限，按 `call_id` 去重。用 `response.item.create` 提交每个调用的结果，再发 `response.create`。参见[官方委派协议](https://developers.openai.com/api/docs/guides/live-delegation)。
+
+```json
+{"type":"response.item.create","item":{"type":"function_call_output","call_id":"call_example","output":"{}"}}
+```
+
+通过主 WebSocket 或控制连接更新委派设置。例如，发送下方事件前，须让同一个项目凭证明确提供目标模型。CPA 不切换项目。不要在更新中更换 Live 语音模型、委派类型或 `include_input_audio`。收到 `session.updated` 后仍需留意上游的异步验证错误。
+
+```json
+{"type":"session.update","session":{"delegation":{"type":"responses","responses":{"model":"gpt-6-luna"}}}}
+```
+
+使用 Decisions 时，启动配置中的 `delegation.type` 为 `decisions`，同时提供 `delegation.decisions.model` 和 `questions`。可用 `decision.create` 进行评估，或设置 `triggers`，分别响应输入和输出转写事件。每类转写最多一个触发器。上游确认的 `decision.event` 与委派 Responses 用量分别计入辅助记录。
+
+WebRTC 的 `client.data_channel.allowed_server_events` 控制客户端可接收哪些事件。省略 `allowed_client_events` 或指定 `all` 时，CPA 只向数据通道开放音频控制、上下文、关闭和当前委派类型需要的事件。显式列表可进一步收窄。`session.update` 需要走 CPA 控制连接，以便重新检查项目权限。
+
+### 快速连接
+
+同时启用 `multimedia.live-connections`，并将媒体策略设为 `direct`。向 `POST /v1/live/connections` 发送与创建 Live WebRTC 相同的 `session` 和 `transport`。CPA 支持在用户激活连接时自动启动的方式，要求明确的模型，不接受 `store: true`。准备阶段不建立中继，避免提前触发上游计费。
+
+- `201` 返回连接票据 `id`、过期时间 `expires_at` 和 `transport.sdp`。只在短时内存里保存。用户选择开始时，把应答交给生成那份提议的原始连接。取消时关闭该连接。
+- 到期前，用同一 CPA 调用密钥向 `POST /v1/live/connections/{id}` 提交新的提议和完整会话设置。`200` 只更新到期时间，继续使用原应答。`201` 返回新票据和新应答，与刷新时创建的连接配对使用。
+- 票据没有会话 ID。CPA 不会依据浏览器自报的 ID 授权附加控制、下载录音或推算通话费用。需要 CPA 跟踪用量时使用标准会话接口。参见 [Instant Connect](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live#use-instant-connect)。
+
+### 保存、续接与录音
+
+默认不申请保存。请先取得参与者许可，核实项目的数据保留政策。启用 `multimedia.live-storage` 后，在新会话中显式设置 `session.store: true`。录音由上游保存。结束时等待 `session.closed` 及上游录音处理完成。即使请求保存，提供商也可能因项目设置而不留存。
+
+| 操作 | 接口 | 使用方式 |
+| --- | --- | --- |
+| WebSocket 分支 | `GET /v1/live/sessions/{session_id}/fork` | 升级后发送 `{"type":"session.start","session":{}}`，等待启动确认 |
+| WebRTC 分支 | `POST /v1/live/sessions/{session_id}/fork` | 提交新 `transport.sdp` 和 `transport.type: webrtc`，可省略 `session` |
+| 下载录音 | `GET /v1/live/sessions/{session_id}/content` | 上游返回双声道 WAV 后，CPA 直接转发音频流 |
+
+[分支会话](https://developers.openai.com/api/docs/guides/live-conversations)继承历史、语音模型及源会话的保存设置。可以在分支中显式关闭 `store`。使用原 CPA 调用密钥和实例。CPA 只在内存中保留归属摘要和路由信息，最多 30 天、1024 条，不落盘录音。重启、替换上游凭证或关闭相应开关后，旧 ID 不能用于取回录音。关闭开关不会删除上游的既有数据。
 
 ## 实时用量
 

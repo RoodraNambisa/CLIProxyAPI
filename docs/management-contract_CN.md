@@ -10,7 +10,7 @@
 
 `codex-realtime-models` 只描述 Codex OAuth。项目 WebSocket 不改变该列表、Responses WebSocket 或 WebRTC 中继设置。面板不为协议提示新增 YAML 字段。
 
-`project-live-models` 和 `project-media-models` 分别列出项目 Live 名称和项目 Realtime、文件音频能力。`project-live-extensions` 声明可配置的扩展和控制协议。缺少对应字段时保留旧版功能范围。`multimedia.realtime`、`multimedia.audio` 独立启用。`multimedia.realtime-client-secrets` 仅在项目 Realtime 开启时有效，详见[项目渠道选择](media_CN.md#项目-realtime-与文件音频)。
+`project-live-models` 和 `project-media-models` 分别列出项目 Live 名称和项目 Realtime、文件音频能力。`project-live-extensions` 中的 `attach` 表示可附加控制连接。`tools`、`connections` 和 `storage` 分别对应 `multimedia.live-tools`、`multimedia.live-connections` 和 `multimedia.live-storage`，均须先启用 `multimedia.live-sessions`。缺少对应字段时保留旧版功能范围。`multimedia.realtime`、`multimedia.audio` 独立启用。`multimedia.realtime-client-secrets` 仅在项目 Realtime 开启时有效，详见[项目渠道选择](media_CN.md#项目-realtime-与文件音频)。
 
 ## WebRTC 传输策略
 

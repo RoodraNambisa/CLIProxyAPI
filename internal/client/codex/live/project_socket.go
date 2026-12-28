@@ -25,7 +25,10 @@ const projectStartupTimeout = 30 * time.Second
 // caller authenticates before upgrade. A project key is not selected until
 // the client's session.start names a model and an optional backend.
 func (h *Handler) HandleProjectLiveWebsocket(c *gin.Context) {
-	runtime, admission, owner := h.beginProjectSession(c)
+	h.projectLiveSocket(c, false)
+}
+func (h *Handler) projectLiveSocket(c *gin.Context, fork bool) {
+	runtime, admission, owner, src := h.beginLiveStart(c, fork)
 	if admission == nil {
 		return
 	}
@@ -52,20 +55,29 @@ func (h *Handler) HandleProjectLiveWebsocket(c *gin.Context) {
 	stopPeer := context.AfterFunc(ctx, func() { closeRealtimeSocket(peer) })
 	defer stopPeer()
 
-	start, err := readProjectStart(peer)
+	start, err := readProjectStart(peer, src, runtime)
 	if err != nil {
 		(&projectFailure{status: 400, code: "invalid_live_request", message: err.Error()}).send(ctx, peer, start.eventID)
 		return
 	}
 	// Keep reading while queued or dialing. Losing the client cancels
 	// setup before a paid start, even after net/http has handed us the socket.
-	ready := make(chan *websocket.Conn, 1)
+	slot := h.liveSessions.reserve()
+	if slot == nil || start.policy.stored && !h.archive.available() {
+		if slot != nil {
+			slot.release()
+		}
+		(&projectFailure{status: 503, code: "live_media_capacity", message: "Live registry is at capacity"}).send(ctx, peer, start.eventID)
+		return
+	}
+	defer slot.release()
+	ready := make(chan projectWriter, 1)
 	var workers sync.WaitGroup
 	bound := start.delegation
-	workers.Go(func() { defer cancel(); forwardProjectInput(peer, ready, bound) })
+	workers.Go(func() { defer cancel(); forwardProjectInput(peer, ready) })
 	defer func() { cancel(); closeRealtimeSocket(peer); workers.Wait() }()
 
-	lease, failure := h.acquireProjectMedia(c, ctx, auth.ProjectMediaRequest{Model: start.model, Delegation: bound, Body: start.body})
+	lease, failure := h.acquireProjectMedia(c, ctx, src.request(start.model, bound, start.body))
 	if failure != nil {
 		failure.send(ctx, peer, start.eventID)
 		return
@@ -79,7 +91,12 @@ func (h *Handler) HandleProjectLiveWebsocket(c *gin.Context) {
 		return
 	}
 	selected := lease.CloneAuth()
-	upstream, failure := h.dialProject(ctx, runtime.mediaProxyURL, lease, selected)
+	target, ok := projectURL(selected.Attributes["base_url"], src.path())
+	if !ok {
+		(&projectFailure{status: 503, code: "live_provider_unavailable", message: "Invalid Live project configuration"}).send(ctx, peer, start.eventID)
+		return
+	}
+	upstream, failure := h.dialProjectWithID(ctx, runtime.mediaProxyURL, lease, selected, target, safetyIdentifier(c))
 	if failure != nil {
 		failure.send(ctx, peer, start.eventID)
 		return
@@ -92,9 +109,7 @@ func (h *Handler) HandleProjectLiveWebsocket(c *gin.Context) {
 		return
 	}
 	meter := h.newSessionUsage(ctx, selected, start.model, usage.TransportWebSocket, true)
-	if target, ok := liveSessionURL(selected.Attributes["base_url"]); ok {
-		meter.target("ws" + strings.TrimPrefix(target, "http"))
-	}
+	meter.target("ws" + strings.TrimPrefix(target, "http"))
 	meter.delegation = bound
 	defer meter.finish()
 	ack := requestProjectStart(ctx, peer, upstream, body, start.eventID)
@@ -104,17 +119,27 @@ func (h *Handler) HandleProjectLiveWebsocket(c *gin.Context) {
 	}
 	meter.observe(ack)
 	id := liveString(liveFields(liveFields(ack)["session"])["id"])
+	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{policy: start.policy, primary: true, model: start.model, delegation: bound}}
+	h.bindProject(call)
 	if callIDPattern.MatchString(id) {
-		call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{primary: true, model: start.model, delegation: bound}}
-		if err := h.liveSessions.put(call); err != nil {
+		if !slot.holdID(call.id) || slot.publish(call) != nil {
 			meter.markFailed()
 			(&projectFailure{status: 503, code: "live_session_conflict", message: "Live session could not be registered"}).send(ctx, peer, start.eventID)
 			return
 		}
 		defer h.liveSessions.remove(call)
 	}
-	ready <- upstream
+	stored, err := h.rememberStored(id, call)
+	if err != nil {
+		meter.markFailed()
+		(&projectFailure{status: 503, code: "live_session_conflict", message: "Stored session could not be registered"}).send(ctx, peer, start.eventID)
+		return
+	}
+	ready <- projectWriter{upstream, call}
 	if err := peer.WriteMessage(websocket.TextMessage, ack); err != nil {
+		if stored != nil {
+			h.archive.remove(stored)
+		}
 		meter.markFailed()
 		return
 	}
@@ -128,15 +153,6 @@ func (h *Handler) HandleProjectLiveWebsocket(c *gin.Context) {
 	if meter.upstreamClosed() {
 		_ = peer.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
 	}
-}
-
-func (h *Handler) dialProject(ctx context.Context, proxy string, lease *auth.CodexLiveLease, selected *auth.Auth) (*websocket.Conn, *projectFailure) {
-	unavailable := &projectFailure{status: 503, code: "live_provider_unavailable", message: "Invalid Live project configuration"}
-	target, ok := liveSessionURL(selected.Attributes["base_url"])
-	if !ok {
-		return nil, unavailable
-	}
-	return h.dialProjectAt(ctx, proxy, lease, selected, target)
 }
 
 func (h *Handler) dialProjectAt(ctx context.Context, proxy string, lease *auth.CodexLiveLease, selected *auth.Auth, target string) (*websocket.Conn, *projectFailure) {
@@ -193,7 +209,7 @@ func (h *Handler) dialProjectWithID(ctx context.Context, proxy string, lease *au
 
 var errInvalidStart = errors.New("Expected one JSON text session.start event of at most 256 KiB")
 
-func readProjectStart(peer *websocket.Conn) (projectStart, error) {
+func readProjectStart(peer *websocket.Conn, src projectSource, runtime *handlerRuntime) (projectStart, error) {
 	if err := peer.SetReadDeadline(time.Now().Add(projectStartupTimeout)); err != nil {
 		return projectStart{}, errInvalidStart
 	}
@@ -205,7 +221,7 @@ func readProjectStart(peer *websocket.Conn) (projectStart, error) {
 	if err != nil || peer.SetReadDeadline(time.Time{}) != nil {
 		return projectStart{}, errInvalidStart
 	}
-	return parseProjectStart(data)
+	return src.parseStart(data, runtime.features)
 }
 
 // Admission stays cancellable until the provider actually confirms the
@@ -242,19 +258,23 @@ func requestProjectStart(ctx context.Context, peer, upstream *websocket.Conn, bo
 	}
 }
 
-func forwardProjectInput(peer *websocket.Conn, ready <-chan *websocket.Conn, bound string) {
-	var upstream *websocket.Conn
-	_ = readProjectCommands(peer, func(data []byte) error {
-		if upstream == nil {
+type projectWriter struct {
+	conn *websocket.Conn
+	call *liveCall
+}
+
+func forwardProjectInput(peer *websocket.Conn, ready <-chan projectWriter) {
+	var target projectWriter
+	_ = readProjectCommands(peer, func(data []byte) error { return target.conn.WriteMessage(websocket.TextMessage, data) }, func(data []byte) bool {
+		if target.conn == nil {
 			select {
-			case upstream = <-ready:
+			case target = <-ready:
 			default:
-				_ = peer.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "Wait for session.started"), time.Now().Add(time.Second))
-				return errInvalidStart
+				return false
 			}
 		}
-		return upstream.WriteMessage(websocket.TextMessage, data)
-	}, func(data []byte) bool { return validProjectCommand(data, bound) })
+		return target.call.allows(data)
+	})
 }
 
 func readProjectCommands(peer *websocket.Conn, send func([]byte) error, valid func([]byte) bool) error {

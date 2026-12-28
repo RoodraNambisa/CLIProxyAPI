@@ -38,6 +38,7 @@ type sessionUsage struct {
 
 	mu                         sync.Mutex
 	responses                  map[responseKey]time.Time
+	backendAtStart             map[responseKey]string
 	events                     usageEventWindow
 	pending                    []usage.Record
 	duration                   liveDuration
@@ -115,7 +116,13 @@ func (s *sessionUsage) apply(e usageEvent, now time.Time) {
 	}
 	s.flush()
 	switch e.kind {
-	case "session.started":
+	case "session.started", "session.updated":
+		if s.project && e.backend != "" {
+			s.delegation = e.backend
+		}
+		if e.kind == "session.updated" {
+			return
+		}
 		if e.detail.ResponseModel != "" {
 			s.base.ResponseModel = e.detail.ResponseModel
 		}
@@ -202,6 +209,12 @@ func (s *sessionUsage) response(e usageEvent, now time.Time) {
 		}
 		start = now
 		s.responses[key] = start
+		if e.delegated && s.delegation != "" {
+			if s.backendAtStart == nil {
+				s.backendAtStart = make(map[responseKey]string)
+			}
+			s.backendAtStart[key] = s.delegation
+		}
 	}
 	if e.kind == "response.created" || e.status == "unknown" {
 		// Wait for another channel to supply the usage before declaring a gap.
@@ -214,7 +227,10 @@ func (s *sessionUsage) response(e usageEvent, now time.Time) {
 		// the Live duration and without owning a second client request.
 		r.Model = e.detail.ResponseModel
 		if r.Model == "" {
-			r.Model = s.delegation
+			r.Model = s.backendAtStart[key]
+			if r.Model == "" {
+				r.Model = s.delegation
+			}
 		}
 		r.Auxiliary = true
 	} else {
@@ -223,6 +239,7 @@ func (s *sessionUsage) response(e usageEvent, now time.Time) {
 	r.RequestedAt = start
 	if s.publish(r, now) {
 		s.responses[key] = time.Time{}
+		delete(s.backendAtStart, key)
 		if !e.delegated {
 			s.resolveDuration()
 		}
@@ -320,7 +337,7 @@ func (s *sessionUsage) finish() {
 	if s.dropped || len(s.pending) > 0 {
 		log.Warn("codex live: usage queue or session tracking limit reached")
 	}
-	s.pending, s.responses = nil, nil
+	s.pending, s.responses, s.backendAtStart = nil, nil, nil
 	s.base = usage.Record{}
 }
 
