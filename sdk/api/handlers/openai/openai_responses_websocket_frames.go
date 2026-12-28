@@ -204,8 +204,12 @@ func (f *responsesWebsocketForwarder) forwardFrame(c *gin.Context, frames *respo
 			projected = h.RewriteExecutionErrorResponseForGin(c, failure)
 			projected = h.ProjectChatGPTWebImageErrorResponse(c, projected, payload)
 		}
-		if replay, overloaded, _ := websocketRecoveryDecision(f.tools.socket, projected, frames.outputStarted); replay || overloaded {
+		replay, overloaded, pool := websocketRecoveryDecision(f.tools.socket, projected, frames.outputStarted)
+		if replay || overloaded {
 			return f.forwardError(c, projected, frames.outputStarted, true)
+		}
+		if pool != nil {
+			payload = reconcileWebsocketPoolPayload(payload, pool, time.Now())
 		}
 		if projected != failure {
 			var errRewrite error

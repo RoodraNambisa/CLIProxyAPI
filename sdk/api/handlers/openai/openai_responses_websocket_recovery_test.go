@@ -390,3 +390,16 @@ func TestWebsocketHTTPFallbackNeverPinsSyntheticContinuation(t *testing.T) {
 	readWSRecovery(t, c, "response.completed")
 	f.assert(t, "http:1:,http:3:")
 }
+
+func TestWebsocketPoolProjectionMatchesRecovery(t *testing.T) {
+	now := time.Unix(100, 300000000)
+	pool := &core.WebsocketRecovery{RetryAt: now.Add(7 * time.Second)}
+	payload := []byte(`{"type":"response.failed","headers":{"retry-after-ms":"60000","retry-after":"60"},"response":{"error":{"code":"rate_limit_exceeded","resets_at":160,"resets_in_seconds":60,"headers":{"retry-after":"60","note":"ok"}}}}`)
+	got := gjson.ParseBytes(reconcileWebsocketPoolPayload(payload, pool, now))
+	if got.Get("headers.Retry-After").Str != "7" || got.Get("headers.retry-after-ms").Exists() || got.Get("response.error.headers.retry-after").Str != "7" || got.Get("response.error.headers.note").Str != "ok" || got.Get("response.error.resets_at").Int() != 108 || got.Get("response.error.resets_in_seconds").Int() != 7 || got.Get("resets_at").Exists() {
+		t.Fatalf("mismatched pool timing %v", got)
+	}
+	if gjson.GetBytes(payload, "response.error.resets_in_seconds").Int() != 60 {
+		t.Error("mutated original")
+	}
+}

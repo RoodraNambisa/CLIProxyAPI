@@ -12,6 +12,7 @@ import (
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -191,6 +192,10 @@ func (w *responsesWebsocketWriter) correlateControlError(payload []byte) []byte 
 }
 
 func (h *OpenAIResponsesAPIHandler) writePublicResponsesWebsocketError(c *gin.Context, conn responsesWebsocketOutput, wsTimelineLog *strings.Builder, errMsg *interfaces.ErrorMessage) ([]byte, error) {
+	return h.writeRecoveryError(c, conn, wsTimelineLog, errMsg, nil)
+}
+
+func (h *OpenAIResponsesAPIHandler) writeRecoveryError(c *gin.Context, conn responsesWebsocketOutput, wsTimelineLog *strings.Builder, errMsg *interfaces.ErrorMessage, pool *core.WebsocketRecovery) ([]byte, error) {
 	var base *handlers.BaseAPIHandler
 	if h != nil && h.BaseAPIHandler != nil {
 		base = h.BaseAPIHandler
@@ -199,6 +204,9 @@ func (h *OpenAIResponsesAPIHandler) writePublicResponsesWebsocketError(c *gin.Co
 	payload, errBuild := buildResponsesWebsocketErrorPayloadForClient(base, errMsg)
 	if errBuild != nil {
 		return nil, errBuild
+	}
+	if pool != nil && !handlers.IsErrorResponseRewritten(errMsg) {
+		payload = reconcileWebsocketPoolPayload(payload, pool, time.Now())
 	}
 	if writer, ok := conn.(*responsesWebsocketWriter); ok {
 		payload = writer.correlateControlError(payload)

@@ -181,7 +181,7 @@ func (f *responsesWebsocketForwarder) forwardError(c *gin.Context, failure *inte
 		}
 		return failure, websocket.ErrCloseSent
 	}
-	payload, errWrite := f.handler.writePublicResponsesWebsocketError(c, f.writer, f.timeline, failure)
+	payload, errWrite := f.handler.writeRecoveryError(c, f.writer, f.timeline, failure, pool)
 	if errWrite == nil && socket != nil && socket.turn.ObservedTerminal(socket.activeID) {
 		socket.recordTerminal(socket.activeID, false)
 	}

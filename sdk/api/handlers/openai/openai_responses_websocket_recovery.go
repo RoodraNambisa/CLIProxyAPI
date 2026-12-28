@@ -186,3 +186,34 @@ func normalizeWebsocketErrorFields(payload []byte, reconcile bool) []byte {
 	}
 	return payload
 }
+
+// A credential can recover much later than the next eligible member of the
+// same pool. Keep the wire header and existing numeric reset fields in sync.
+// Never create reset fields or reinterpret provider-specific string values.
+func reconcileWebsocketPoolPayload(payload []byte, pool *core.WebsocketRecovery, now time.Time) []byte {
+	if pool == nil || pool.Alternative || pool.RetryAt.IsZero() {
+		return payload
+	}
+	deadline := pool.RetryAt.Unix()
+	if pool.RetryAt.Nanosecond() != 0 {
+		deadline++
+	}
+	seconds := max(1, (pool.RetryAt.Sub(now)+time.Second-1)/time.Second)
+	headers := gjson.GetBytes(payload, "headers")
+	headers.ForEach(func(k, v gjson.Result) bool {
+		if isWebsocketRetryHeader(k.Str) {
+			payload, _ = sjson.DeleteBytes(payload, "headers."+k.Str)
+		}
+		return true
+	})
+	payload, _ = sjson.SetBytes(payload, "headers.Retry-After", strconv.FormatInt(int64(seconds), 10))
+	for _, prefix := range []string{"", "error.", "response.error.", "body.error."} {
+		if gjson.GetBytes(payload, prefix+"resets_at").Type == gjson.Number {
+			payload, _ = sjson.SetBytes(payload, prefix+"resets_at", deadline)
+		}
+		if gjson.GetBytes(payload, prefix+"resets_in_seconds").Type == gjson.Number {
+			payload, _ = sjson.SetBytes(payload, prefix+"resets_in_seconds", int64(seconds))
+		}
+	}
+	return normalizeWebsocketErrorFields(payload, true)
+}
