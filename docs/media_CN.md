@@ -204,6 +204,8 @@ jq -n --arg id "$file_id" '{
 
 只有需要浏览器直接与提供商通信时才另行开启 `multimedia.realtime-client-secrets`。`POST /v1/realtime/client_secrets` 必须明确选择项目，`POST /v1/realtime/translations/client_secrets` 仅供项目使用。请求中传入 `session`，可选 `expires_after.seconds` 为 10 至 7200。上游的[临时密钥](https://developers.openai.com/api/reference/resources/realtime/subresources/client_secrets/methods/create)可在过期前用于多次建连，客户端可调整会话选项。只向受信任的调用方开放。直接发往提供商的请求不经过 CPA，无法由其限制后续模型选择、统计消耗或挂断。默认的 CPA 本地临时密钥只能用于相应的 OAuth 入口。
 
+转写完成事件可分别报告音频时长和 Token。CPA 按转写条目和内容序号去重，同一条目的两种用量可以互补。没有时长时仍会保留收到的 Token，按分钟定价的模型不会凭 Token 数推算账单。收到 `session.closed` 后结束控制连接，即使终态没有附带用量。
+
 ### 文件音频
 
 开启 `multimedia.audio`。用未压缩的 multipart 提交 `file`、`model` 及其他音频选项，单文件最多 25 MiB。CPA 在权限受限的临时文件中整理一次请求，向上游发送通用文件名和原格式扩展名，结束后释放。请为并发上传预留临时空间。

@@ -140,3 +140,29 @@ func TestSpeechUsageEvidence(t *testing.T) {
 		t.Fatalf("final report not preferred: %+v", m)
 	}
 }
+
+func TestSpeechClosureAndTokenEvidenceAreIndependent(t *testing.T) {
+	m, sink := usageFixture(t)
+	m.speech = &speechUsage{}
+	m.rtc = webRTCUsage{mode: "auto", automatic: true}
+	const partial = `{"type":"conversation.item.input_audio_transcription.completed","item_id":"one","usage":{"type":"tokens","input_tokens":12,"input_token_details":{"text_tokens":2,"audio_tokens":10},"output_tokens":3,"total_tokens":15}}`
+	m.observe([]byte(partial))
+	m.observe([]byte(strings.Replace(partial, `"item_id"`, `"content_index":0,"item_id"`, 1)))
+	m.observe([]byte(`{"type":"session.closed"}`))
+	if !m.upstreamClosed() {
+		t.Fatal("closed session must not be reattached even if no usage was reported")
+	}
+	m.finish()
+	r := sink.next()
+	if r.Media == nil || r.Media.Status != "unknown" || r.Media.WebRTCGap != "no_usage" || r.Detail.TotalTokens != 15 || r.Detail.AudioInputTokens == nil || *r.Detail.AudioInputTokens != 10 {
+		t.Fatal("inferred duration or double counted transcript")
+	}
+	var s speechUsage
+	s.observe([]byte(partial))
+	s.observe([]byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"one","usage":{"seconds":4}}`))
+	s.observe([]byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"two","usage":{"seconds":5}}`))
+	s.observe([]byte(strings.Replace(partial, "one", "two", 1)))
+	if s.tokens.TotalTokens != 30 || s.media().Seconds != 9 || s.media().Status != "reported" {
+		t.Fatal("complementary evidence lost")
+	}
+}

@@ -93,7 +93,7 @@ func (s *sessionUsage) observe(data []byte) {
 		defer s.mu.Unlock()
 		if !s.finished {
 			s.speech.observe(data)
-			if s.speech.final {
+			if s.speech.closed {
 				s.closed.Store(true)
 			}
 		}
@@ -306,6 +306,7 @@ func (s *sessionUsage) finish() {
 	now := time.Now()
 	if s.speech != nil {
 		r := s.base
+		r.Detail = s.speech.tokens
 		r.Media = s.speech.media()
 		r.Media.Project = s.project
 		s.publish(r, now)

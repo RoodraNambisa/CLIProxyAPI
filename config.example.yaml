@@ -1293,7 +1293,8 @@ xai:
 #   live-media-relay:
 #     # direct: peer-to-peer media. auto: attach Codex OAuth control before
 #     # answering, then try relay only after confirmed cleanup if unavailable.
-#     # Project API keys use one relayed offer in auto to avoid duplicate billing.
+#     # Project sessions prefer direct media with a control connection in auto.
+#     # If control is known to be unavailable, select relay before the single offer.
 #     # relay: always use this server for media. Prepare UDP and ICE first.
 #     # Without mode, the legacy enabled flag applies (false/direct, true/relay).
 #     mode: auto

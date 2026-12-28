@@ -2,7 +2,6 @@ package live
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -104,13 +103,16 @@ func (in *transcriptionInput) check(kind int, r io.Reader, meter *sessionUsage) 
 // Only the downstream pump updates bytes and truncated. Upstream counters
 // never depend on duration numbers supplied by a caller.
 type speechUsage struct {
-	bytes     int64
-	truncated bool
-	seen      map[[32]byte]struct{}
-	seconds   float64
-	partial   bool
-	snapshot  *float64
-	final     bool
+	bytes      int64
+	truncated  bool
+	seen       map[[32]byte]speechEvidence
+	tokens     usage.Detail
+	hasSeconds bool
+	closed     bool
+	seconds    float64
+	partial    bool
+	snapshot   *float64
+	final      bool
 }
 
 type speechSample struct{ b *bytes.Buffer }
@@ -171,31 +173,15 @@ func (s *speechUsage) observe(data []byte) {
 	case "error", "conversation.item.input_audio_transcription.failed":
 		s.partial = true
 	case "session.closed", "session.usage.updated":
+		final := k == "session.closed"
 		seconds := durationField(gjson.GetBytes(data, "usage"), "seconds", "audio_duration_ms")
-		if seconds != nil && !s.final {
+		if seconds != nil && !s.final && (final || !s.closed && (s.snapshot == nil || *seconds >= *s.snapshot)) {
 			s.snapshot = seconds
-			s.final = k == "session.closed"
+			s.final = final
 		}
+		s.closed = s.closed || final
 	case "conversation.item.input_audio_transcription.completed":
-		id := gjson.GetBytes(data, "item_id").Str
-		if id == "" || len(s.seen) >= maxSessionResponses {
-			s.partial = true
-			return
-		}
-		key := sha256.Sum256([]byte(id + "\x00" + gjson.GetBytes(data, "content_index").String()))
-		if _, ok := s.seen[key]; ok {
-			return
-		}
-		if s.seen == nil {
-			s.seen = make(map[[32]byte]struct{})
-		}
-		seconds := durationField(gjson.GetBytes(data, "usage"), "seconds", "audio_duration_ms")
-		if seconds == nil {
-			s.partial = true
-			return
-		}
-		s.seen[key] = struct{}{}
-		s.seconds += *seconds
+		s.observeItem(data)
 	}
 }
 
@@ -205,8 +191,14 @@ func (s *speechUsage) media() *usage.MediaUsage {
 	case s.final:
 		m.Seconds = *s.snapshot
 		return m
-	case len(s.seen) > 0:
+	case s.hasSeconds:
 		m.Seconds = s.seconds
+		for _, ev := range s.seen {
+			if !ev.duration {
+				m.Status = "partial"
+				break
+			}
+		}
 	case s.snapshot != nil:
 		m.Seconds = *s.snapshot
 		m.Status = "partial"
