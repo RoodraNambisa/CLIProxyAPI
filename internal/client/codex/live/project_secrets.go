@@ -83,14 +83,53 @@ func (p *projectRequest) issueProjectSecret(c *gin.Context, l *auth.CodexLiveLea
 	defer done()
 	raw, err := readLiveEnvelope(resp.Body)
 	defer clear(raw)
+	if err == nil {
+		key := l.CloneAuth().Attributes["api_key"]
+		if grant, ok := decodeProjectSecret(raw, key, time.Now().Unix()); ok {
+			return grant, true
+		}
+	}
+	p.fail(c, 502, "invalid_project_secret", "Provider returned an invalid temporary credential")
+	return projectSecret{}, false
+}
+
+// Use only exact wire names. Decoding the whole object into a struct would
+// also accept a differently cased field overwriting a validated value.
+func decodeProjectSecret(raw []byte, key string, now int64) (projectSecret, bool) {
 	fields := liveFields(raw)
-	var grant projectSecret
-	now := time.Now().Unix()
-	if err != nil || fields == nil || json.Unmarshal(raw, &grant) != nil || grant.Expires <= now || grant.Expires > now+7200+60 ||
-		!strings.HasPrefix(grant.Value, "ek_") || len(grant.Value) < 4 || len(grant.Value) > 8192 || strings.IndexFunc(grant.Value, func(r rune) bool { return r < 33 || r > 126 }) >= 0 ||
-		grant.Value == l.CloneAuth().Attributes["api_key"] || grant.Session != nil && liveFields(grant.Session) == nil {
-		p.fail(c, 502, "invalid_project_secret", "Provider returned an invalid temporary credential")
+	grant := projectSecret{Value: liveString(fields["value"]), Session: fields["session"]}
+	if json.Unmarshal(fields["expires_at"], &grant.Expires) != nil || grant.Expires <= now || grant.Expires > now+7200+60 ||
+		!strings.HasPrefix(grant.Value, "ek_") || len(grant.Value) < 4 || len(grant.Value) > 8192 ||
+		strings.IndexFunc(grant.Value, func(r rune) bool { return r < 33 || r > 126 }) >= 0 ||
+		projectKeyEcho(grant.Value, key) || grant.Session != nil && !safeGrantSession(grant.Session, key) {
 		return projectSecret{}, false
 	}
 	return grant, true
+}
+
+func projectKeyEcho(value, key string) bool {
+	return key != "" && (key == value || len(key) >= 8 && strings.Contains(value, key))
+}
+
+// A compatible provider may echo authorization metadata inside session.
+// Check decoded strings, including escaped values, before returning the grant.
+func safeGrantSession(raw []byte, key string) bool {
+	if liveFields(raw) == nil {
+		return false
+	}
+	if key == "" || !bytes.Contains(raw, []byte(key)) && bytes.IndexByte(raw, '\\') < 0 {
+		return true
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	for dec.InputOffset() < int64(len(raw)) {
+		token, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if value, ok := token.(string); ok && projectKeyEcho(value, key) {
+			return false
+		}
+	}
+	return true
 }
