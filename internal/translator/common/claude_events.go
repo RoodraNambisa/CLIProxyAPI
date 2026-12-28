@@ -3,6 +3,7 @@ package common
 import (
 	"bytes"
 	"iter"
+	"strings"
 )
 
 // ClaudeEventData visits one JSON payload per Claude Messages data line.
@@ -21,4 +22,17 @@ func ClaudeEventData(raw []byte) iter.Seq[[]byte] {
 			}
 		}
 	}
+}
+
+// ClaudeIncompleteReason shares the Messages terminal mapping between
+// Responses translation and accounting. The reason alone is not a fault.
+func ClaudeIncompleteReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	switch {
+	case strings.EqualFold(reason, "refusal"):
+		return "content_filter"
+	case strings.EqualFold(reason, "max_tokens"):
+		return "max_output_tokens"
+	}
+	return ""
 }

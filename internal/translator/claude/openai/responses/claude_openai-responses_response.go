@@ -22,7 +22,7 @@ type claudeToResponsesState struct {
 	Completed     bool
 	ItemDone      map[int]bool
 	OutputIndexes claudeResponsesOutputIndexes
-	StopReason    string
+	incomplete    []byte
 	FuncArgsBuf   map[int]*strings.Builder // index -> args
 	// function call bookkeeping for output aggregation
 	FuncNames       map[int]string // index -> function name
@@ -78,7 +78,7 @@ func (st *claudeToResponsesState) resetBlocks() {
 	st.Completed = false
 	st.ItemDone = make(map[int]bool)
 	st.OutputIndexes = claudeResponsesOutputIndexes{}
-	st.StopReason = ""
+	st.incomplete = nil
 	st.FuncArgsBuf = make(map[int]*strings.Builder)
 	st.FuncNames = make(map[int]string)
 	st.FuncCallIDs = make(map[int]string)
@@ -129,9 +129,7 @@ func (st *claudeToResponsesState) consume(root gjson.Result, modelName string, o
 			out = append(out, st.finalizeBlock(idx, "completed", nextSeq)...)
 		}
 	case "message_delta":
-		if reason := root.Get("delta.stop_reason"); reason.Type == gjson.String && reason.String() != "" {
-			st.StopReason = reason.String()
-		}
+		st.observeStop(root.Get("delta"))
 		st.Usage.Merge(root.Get("usage"))
 	case "message_stop":
 		if !st.stream {
@@ -184,6 +182,7 @@ func (st *claudeToResponsesState) startBlock(idx int, cb gjson.Result, nextSeq f
 		// open message item + content part
 		block := &claudeResponsesTextBlock{ID: fmt.Sprintf("msg_%s_%d", st.ResponseID, idx)}
 		st.TextBlocks[idx] = block
+		block.Text.WriteString(cb.Get("text").Str)
 		if !st.stream {
 			return nil
 		}
@@ -198,6 +197,9 @@ func (st *claudeToResponsesState) startBlock(idx int, cb gjson.Result, nextSeq f
 		part, _ = sjson.SetBytes(part, "output_index", st.OutputIndexes.ByBlock[idx])
 		part, _ = sjson.SetBytes(part, "item_id", block.ID)
 		out = append(out, emitEvent("response.content_part.added", part))
+		if block.Text.Len() > 0 {
+			out = append(out, claudeResponsesTextDelta(block, st.OutputIndexes.ByBlock[idx], block.Text.String(), nextSeq()))
+		}
 	case "tool_use":
 		callID := cb.Get("id").String()
 		if callID == "" {
@@ -245,6 +247,15 @@ func (st *claudeToResponsesState) startBlock(idx int, cb gjson.Result, nextSeq f
 	return out
 }
 
+func claudeResponsesTextDelta(block *claudeResponsesTextBlock, index int, text string, seq int) []byte {
+	msg := []byte(`{"type":"response.output_text.delta","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"delta":"","logprobs":[]}`)
+	msg, _ = sjson.SetBytes(msg, "sequence_number", seq)
+	msg, _ = sjson.SetBytes(msg, "output_index", index)
+	msg, _ = sjson.SetBytes(msg, "item_id", block.ID)
+	msg, _ = sjson.SetBytes(msg, "delta", text)
+	return emitEvent("response.output_text.delta", msg)
+}
+
 func (st *claudeToResponsesState) appendBlock(idx int, d gjson.Result, nextSeq func() int) [][]byte {
 	var out [][]byte
 	switch d.Get("type").String() {
@@ -266,12 +277,7 @@ func (st *claudeToResponsesState) appendBlock(idx int, d gjson.Result, nextSeq f
 			if !st.stream {
 				return nil
 			}
-			msg := []byte(`{"type":"response.output_text.delta","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"delta":"","logprobs":[]}`)
-			msg, _ = sjson.SetBytes(msg, "sequence_number", nextSeq())
-			msg, _ = sjson.SetBytes(msg, "output_index", st.OutputIndexes.ByBlock[idx])
-			msg, _ = sjson.SetBytes(msg, "item_id", block.ID)
-			msg, _ = sjson.SetBytes(msg, "delta", t.String())
-			out = append(out, emitEvent("response.output_text.delta", msg))
+			out = append(out, claudeResponsesTextDelta(block, st.OutputIndexes.ByBlock[idx], t.String(), nextSeq()))
 		}
 	case "input_json_delta":
 		if search := st.Searches[idx]; search != nil {
@@ -318,7 +324,7 @@ func (st *claudeToResponsesState) appendBlock(idx int, d gjson.Result, nextSeq f
 
 func (st *claudeToResponsesState) finishResponse(reqBytes []byte, nextSeq func() int) [][]byte {
 	var out [][]byte
-	eventType, responseStatus, incompleteDetails := claudeResponsesTerminalState(st.StopReason)
+	eventType, responseStatus, incompleteDetails := st.terminalState()
 	for _, index := range st.pendingBlockIndexes() {
 		status := "completed"
 		if index == st.OutputIndexes.lastBlock() {
@@ -486,7 +492,7 @@ func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, model 
 	}
 	// Base OpenAI Responses (non-stream) object
 	out := []byte(`{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null,"incomplete_details":null,"output":[],"usage":{"input_tokens":0,"input_tokens_details":{"cached_tokens":0},"output_tokens":0,"output_tokens_details":{},"total_tokens":0}}`)
-	_, responseStatus, incompleteDetails := claudeResponsesTerminalState(st.StopReason)
+	_, responseStatus, incompleteDetails := st.terminalState()
 	out, _ = sjson.SetBytes(out, "id", st.ResponseID)
 	out, _ = sjson.SetBytes(out, "created_at", st.CreatedAt)
 	out, _ = sjson.SetBytes(out, "status", responseStatus)

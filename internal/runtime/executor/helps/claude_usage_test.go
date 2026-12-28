@@ -94,3 +94,22 @@ func TestCopilotClaudeUsageMatchesNativePartialSnapshots(t *testing.T) {
 		t.Fatal("buffered result changed on publication")
 	}
 }
+
+func TestClaudeUsageStopNeedsConfirmedTerminal(t *testing.T) {
+	for reason, want := range map[string]usage.IncompleteReason{"refusal": usage.IncompleteFilter, "max_tokens": usage.IncompleteTokens, "end_turn": usage.IncompleteUnset, "tool_use": usage.IncompleteUnset} {
+		st := NewUsageReporter(t.Context(), "claude", "model", nil)
+		st.ObserveClaudeStreamUsage([]byte(`data: {"type":"message_delta","delta":{"stop_reason":"` + reason + `"}}`))
+		if st.responseExecution.Status != usage.StatusUnset {
+			t.Fatal("premature terminal")
+		}
+		st.ObserveClaudeStreamUsage([]byte(`data: {"type":"message_stop"}`))
+		full := NewUsageReporter(t.Context(), "claude", "model", nil)
+		full.ObserveClaudeMessageStop([]byte(`{"stop_reason":"` + reason + `"}`))
+		for _, reporter := range []*UsageReporter{st, full} {
+			got := reporter.responseExecution
+			if got.IncompleteReason != want || (got.Status == usage.StatusIncomplete) != (want != usage.IncompleteUnset) {
+				t.Errorf("reason %s => %v / %v", reason, got.Status, got.IncompleteReason)
+			}
+		}
+	}
+}

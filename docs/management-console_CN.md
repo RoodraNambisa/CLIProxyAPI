@@ -134,6 +134,8 @@ TPS 表示一条 Usage 记录每秒产生的输出 Token 数。单次取 `output
 
 ## 内存明细与累计费用
 
+Claude Messages 返回 `max_tokens` 或 `refusal` 时，请求明细分别记为达到输出上限或内容过滤。流式请求收到 `message_stop` 后才确认该状态。转换到 Responses 时保留已生成的内容和用量，`incomplete_details.reason` 分别为 `max_output_tokens` 或 `content_filter`。上游提供的拒绝类别和说明经脱敏后可见于 `incomplete_details.category` 和 `incomplete_details.explanation`，统计记录只保留分类。
+
 - 在「使用统计 → 模型价格 → 计费规则」按全局、优先级和凭证单独调整估算。长上下文默认开，Fast 与 Ultrafast 共用加速开关，默认关。见[计费依据与历史重算](usage-model-prices_CN.md)。
 - 在「使用统计 → 请求明细」选择工作模式、协议和续期列，展开一条请求查看转发和响应证据。见[持续工作状态](persistent-work_CN.md)。
 

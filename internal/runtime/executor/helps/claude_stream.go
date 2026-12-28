@@ -30,10 +30,13 @@ func (r *UsageReporter) ObserveClaudeStreamEvent(line []byte) (bool, error) {
 	}
 	if r != nil {
 		node := claudeEventUsage(payload, kind)
-		if node.Exists() || kind == "message_start" || kind == "message_stop" {
+		if node.Exists() || kind == "message_start" || kind == "message_delta" || kind == "message_stop" {
 			r.mu.Lock()
 			if !r.published {
 				r.claudeUsage.merge(payload, node, kind, &r.observedDetail, &r.observed)
+				if kind == "message_stop" {
+					r.recordClaudeStop(r.claudeUsage.stop)
+				}
 			}
 			r.mu.Unlock()
 		}

@@ -290,6 +290,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		reporter.EnsurePublished(ctx)
 	} else {
 		helps.AppendAPIResponseChunk(ctx, e.cfg, data)
+		reporter.ObserveClaudeMessageStop(data)
 		reporter.Publish(ctx, helps.ParseClaudeUsage(data))
 	}
 	if isClaudeOAuthToken(apiKey) && !auth.ToolPrefixDisabled() {

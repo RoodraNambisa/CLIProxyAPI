@@ -195,3 +195,37 @@ data: {"type":"message_stop"}
 		t.Fatal("new message inherited old stop reason")
 	}
 }
+
+func TestClaudeRefusalKeepsSafeDetailsAndPartialOutput(t *testing.T) {
+	lines := []string{
+		`{"type":"message_start","message":{"id":"first"}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"partial"}}`,
+		`{"type":"message_delta","delta":{"stop_reason":" Refusal ","stop_details":{"category":"policy","explanation":"Explanation token=private-fixture","other":"ip-fixture"}},"usage":{"output_tokens":8}}`,
+		`{"type":"message_stop"}`,
+	}
+	var state any
+	var final gjson.Result
+	for _, line := range lines {
+		for _, event := range claudeResponsesTerminalEvents(t, &state, nil, line) {
+			if event.Get("type").Str == "response.incomplete" {
+				final = event.Get("response")
+			}
+		}
+	}
+	body := []byte("data: " + strings.Join(lines, "\n\ndata: ") + "\n\n")
+	buffered := gjson.ParseBytes(ConvertClaudeResponseToOpenAIResponsesNonStream(t.Context(), "", nil, nil, body, nil))
+	for _, response := range []gjson.Result{final, buffered} {
+		if response.Get("status").Str != "incomplete" || response.Get("incomplete_details.reason").Str != "content_filter" || response.Get("error").Type != gjson.Null ||
+			response.Get("incomplete_details.category").Str != "policy" || !strings.HasPrefix(response.Get("incomplete_details.explanation").Str, "Explanation") ||
+			strings.Contains(response.Raw, "fixture") || response.Get("output.0.content.0.text").Str != "partial" || response.Get("usage.output_tokens").Int() != 8 {
+			t.Fatalf("invalid refusal %s", response)
+		}
+	}
+	for _, line := range []string{lines[0], `{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, lines[3]} {
+		for _, event := range claudeResponsesTerminalEvents(t, &state, nil, line) {
+			if strings.Contains(event.Raw, "content_filter") || event.Get("type").Str == "response.incomplete" {
+				t.Fatal("leaked refusal into next message")
+			}
+		}
+	}
+}
