@@ -71,6 +71,10 @@ func (h *Handler) projectLiveWebRTC(c *gin.Context, fork bool) {
 		fail(400, "invalid_live_permissions", err.Error())
 		return
 	}
+	if runtime.mode == config.LiveMediaDirect && !h.directProjects.available() {
+		fail(503, "live_media_capacity", "Direct Live registry is at capacity")
+		return
+	}
 	if payload.policy.stored && !h.archive.available() {
 		fail(503, "live_archive_full", "Stored session registry is at capacity")
 		return
@@ -212,10 +216,12 @@ func (h *Handler) exchangeLive(c *gin.Context, ctx context.Context, session *pro
 	}
 	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{policy: payload.policy, model: payload.model, delegation: payload.delegation}}
 	h.bindProject(call)
-	if reservation != nil && !reservation.holdID(call.id) {
+	releaseID, ok := h.holdProjectID(call.id, reservation)
+	if !ok {
 		fail(503, "live_session_conflict", "Session ID already in use")
 		return
 	}
+	defer releaseID()
 	stored, err = h.rememberStored(id, call)
 	if err != nil {
 		fail(503, "live_session_conflict", "Stored session could not be registered")

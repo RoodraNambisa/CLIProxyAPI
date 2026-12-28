@@ -408,13 +408,13 @@ func realtimeCallHeaders(source http.Header, selected *auth.Auth) http.Header {
 // rollbackCall owns the lease until cleanup finishes. It keeps no Gin context,
 // obeys process/credential cancellation, and never holds a configuration lock.
 func (h *Handler) rollbackCall(lease *auth.CodexLiveLease, id string) {
-	if !h.calls.beginRollback(id) {
+	if !h.calls.holdFreeID(id) {
 		lease.Close()
 		return
 	}
 	go func() {
 		defer lease.Close()
-		defer h.calls.finishRollback(id)
+		defer h.calls.releaseHeldID(id)
 		status, _, _, errHangup := h.hangupCall(h.root, lease, id, nil, nil)
 		if errHangup != nil || status < 200 || status >= 300 {
 			log.WithField("status", status).Debug("codex realtime: allocated call rollback did not complete")

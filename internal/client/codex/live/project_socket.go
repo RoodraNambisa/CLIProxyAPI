@@ -124,11 +124,13 @@ func (h *Handler) projectLiveSocket(c *gin.Context, fork bool) {
 	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{policy: start.policy, primary: true, model: start.model, delegation: bound}}
 	h.bindProject(call)
 	if callIDPattern.MatchString(id) {
-		if !slot.holdID(call.id) || slot.publish(call) != nil {
+		releaseID, ok := h.holdProjectID(call.id, slot)
+		if !ok || slot.publish(call) != nil {
 			meter.markFailed()
 			(&projectFailure{status: 503, code: "live_session_conflict", message: "Live session could not be registered"}).send(ctx, peer, start.eventID)
 			return
 		}
+		defer releaseID()
 		defer h.liveSessions.remove(call)
 	}
 	stored, err := h.rememberStored(id, call)

@@ -132,3 +132,33 @@ func (s *projectReferences) available() bool {
 	defer s.mu.Unlock()
 	return !s.closed && len(s.items) < maxStoredCalls
 }
+
+// A project session has a single upstream identity across the WebSocket,
+// direct WebRTC, managed media and archive registries. Reserve that identity
+// before attaching a control connection or publishing any reference. The
+// caller owns the reservation and releases it even on setup failure.
+func (h *Handler) holdProjectID(key string, slot *callReservation) (release func(), ok bool) {
+	if slot == nil {
+		if !h.liveSessions.holdFreeID(key) {
+			return nil, false
+		}
+		release = func() { h.liveSessions.releaseHeldID(key) }
+	} else {
+		if !slot.holdID(key) {
+			return nil, false
+		}
+		// The existing reservation is released or published by its owner.
+		release = func() {}
+	}
+	if h.directProjects.contains(key) || h.archive.contains(key) {
+		release()
+		return nil, false
+	}
+	return release, true
+}
+
+func (s *projectReferences) contains(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.items[key] != nil
+}

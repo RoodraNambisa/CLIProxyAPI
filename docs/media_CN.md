@@ -325,6 +325,8 @@ WebRTC 的 `client.data_channel.allowed_server_events` 控制客户端可接收�
 
 [分支会话](https://developers.openai.com/api/docs/guides/live-conversations)继承历史、语音模型及源会话的保存设置。可以在分支中显式关闭 `store`。使用原 CPA 调用密钥和实例。CPA 只在内存中保留归属摘要和路由信息，最多 30 天、1024 条，不落盘录音。重启、替换上游凭证或关闭相应开关后，旧 ID 不能用于取回录音。关闭开关不会删除上游的既有数据。
 
+同一实例内，直连、媒体中继、活动控制连接与已保存会话的 ID 不得冲突。若上游返回仍在使用的 ID，CPA 会拒绝登记新会话，保留原归属，避免误接入已有通话。
+
 ## 实时用量
 
 打开「使用统计 → 请求明细」，可选「多模态用量」「多模态预估费用」列，展开查看[价格与证据](usage-model-prices_CN.md#图片realtime-和-live)。无需开启请求日志或抓取。实时会话的认证与 Google AI Studio 网关的 `ws-auth` 独立。

@@ -185,10 +185,10 @@ func (s *callStore) putLocked(call *liveCall) error {
 	return nil
 }
 
-// A successful HTTP status can allocate an ID even if the answer cannot
-// be read. Never hang up another session for a malformed duplicate, or
-// let a new call inherit an ID while that hangup is in flight.
-func (s *callStore) beginRollback(id string) bool {
+// holdFreeID blocks publication while a detached reference is registered
+// or a malformed call is rolled back. It consumes no ongoing media slot.
+// A duplicate must never cause an attach or hangup of another session.
+func (s *callStore) holdFreeID(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.entries[id] != nil {
@@ -204,7 +204,7 @@ func (s *callStore) beginRollback(id string) bool {
 	return true
 }
 
-func (s *callStore) finishRollback(id string) {
+func (s *callStore) releaseHeldID(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.heldIDs, id)
