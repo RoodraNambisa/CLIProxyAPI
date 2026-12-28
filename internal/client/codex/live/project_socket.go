@@ -24,7 +24,7 @@ const projectStartupTimeout = 30 * time.Second
 // caller authenticates before upgrade. A project key is not selected until
 // the client's session.start names a model and an optional backend.
 func (h *Handler) HandleProjectLiveWebsocket(c *gin.Context) {
-	runtime, admission, _ := h.beginProjectSession(c)
+	runtime, admission, owner := h.beginProjectSession(c)
 	if admission == nil {
 		return
 	}
@@ -64,7 +64,7 @@ func (h *Handler) HandleProjectLiveWebsocket(c *gin.Context) {
 	workers.Go(func() { defer cancel(); forwardProjectInput(peer, ready, bound) })
 	defer func() { cancel(); closeRealtimeSocket(peer); workers.Wait() }()
 
-	lease, failure := h.acquireLiveSession(c, ctx, bound, start.body)
+	lease, failure := h.acquireProjectMedia(c, ctx, auth.ProjectMediaRequest{Model: start.model, Delegation: bound, Body: start.body})
 	if failure != nil {
 		failure.send(ctx, peer, start.eventID)
 		return
@@ -90,18 +90,28 @@ func (h *Handler) HandleProjectLiveWebsocket(c *gin.Context) {
 	if ctx.Err() != nil || lease.Context().Err() != nil {
 		return
 	}
-	meter := h.newSessionUsage(ctx, selected, auth.OpenAILiveModel, usage.TransportWebSocket, true)
+	meter := h.newSessionUsage(ctx, selected, start.model, usage.TransportWebSocket, true)
 	meter.delegation = bound
 	defer meter.finish()
 	ack := requestProjectStart(ctx, peer, upstream, body, start.eventID)
 	if ack == nil || ctx.Err() != nil || admission.commitWith(func() error { return context.Cause(lease.Context()) }) != nil {
-		meter.base.Failed = true
+		meter.markFailed()
 		return
 	}
 	meter.observe(ack)
+	id := liveString(liveFields(liveFields(ack)["session"])["id"])
+	if callIDPattern.MatchString(id) {
+		call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{primary: true, model: start.model, delegation: bound}}
+		if err := h.liveSessions.put(call); err != nil {
+			meter.markFailed()
+			(&projectFailure{status: 503, code: "live_session_conflict", message: "Live session could not be registered"}).send(ctx, peer, start.eventID)
+			return
+		}
+		defer h.liveSessions.remove(call)
+	}
 	ready <- upstream
 	if err := peer.WriteMessage(websocket.TextMessage, ack); err != nil {
-		meter.base.Failed = true
+		meter.markFailed()
 		return
 	}
 
@@ -122,6 +132,11 @@ func (h *Handler) dialProject(ctx context.Context, proxy string, lease *auth.Cod
 	if !ok {
 		return nil, unavailable
 	}
+	return h.dialProjectAt(ctx, proxy, lease, selected, target)
+}
+
+func (h *Handler) dialProjectAt(ctx context.Context, proxy string, lease *auth.CodexLiveLease, selected *auth.Auth, target string) (*websocket.Conn, *projectFailure) {
+	unavailable := &projectFailure{status: 503, code: "live_provider_unavailable", message: "Invalid Live project configuration"}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil || lease.PrepareHttpRequest(req) != nil {
 		return nil, unavailable
@@ -217,34 +232,40 @@ func requestProjectStart(ctx context.Context, peer, upstream *websocket.Conn, bo
 }
 
 func forwardProjectInput(peer *websocket.Conn, ready <-chan *websocket.Conn, bound string) {
-	const maxFrame = 24 << 20
-	var frame bytes.Buffer
 	var upstream *websocket.Conn
-	for {
-		kind, r, err := peer.NextReader()
-		if err != nil {
-			return
-		}
+	_ = readProjectCommands(peer, func(data []byte) error {
 		if upstream == nil {
 			select {
 			case upstream = <-ready:
 			default:
 				_ = peer.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "Wait for session.started"), time.Now().Add(time.Second))
-				return
+				return errInvalidStart
 			}
+		}
+		return upstream.WriteMessage(websocket.TextMessage, data)
+	}, func(data []byte) bool { return validProjectCommand(data, bound) })
+}
+
+func readProjectCommands(peer *websocket.Conn, send func([]byte) error, valid func([]byte) bool) error {
+	const maxFrame = 24 << 20
+	var frame bytes.Buffer
+	for {
+		kind, r, err := peer.NextReader()
+		if err != nil {
+			return err
 		}
 		n, err := frame.ReadFrom(io.LimitReader(r, maxFrame+1))
 		if err != nil {
-			return
+			return err
 		}
-		if kind != websocket.TextMessage || n > maxFrame || !validProjectCommand(frame.Bytes(), bound) {
+		if kind != websocket.TextMessage || n > maxFrame || !valid(frame.Bytes()) {
 			_ = peer.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "Invalid Live command or session change"), time.Now().Add(time.Second))
-			return
+			return errInvalidStart
 		}
-		err = upstream.WriteMessage(websocket.TextMessage, frame.Bytes())
+		err = send(frame.Bytes())
 		clear(frame.Bytes())
 		if err != nil {
-			return
+			return err
 		}
 		if frame.Cap() > MaxLiveEnvelope {
 			frame = bytes.Buffer{}

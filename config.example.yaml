@@ -30,7 +30,7 @@ multimedia:
   # /v1/live/sessions uses a project API key on OpenAI-compatible or Codex API channels.
   # POST exchanges WebRTC SDP. GET upgrades to an audio WebSocket with no query.
   # Send session.start with session.model first. Wait for session.started before audio.
-  # For a Codex API channel, set its API base URL and declare gpt-live-1.2
+  # For a Codex API channel, set its API base URL and declare gpt-live-1.1 or gpt-live-1.2
   # by its original name in models.
   # No probe, replay or fallback to Codex OAuth. Actual sessions may be billed.
   live-sessions: false

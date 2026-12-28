@@ -15,6 +15,7 @@ import (
 type projectStart struct {
 	body       []byte
 	eventID    string
+	model      string
 	delegation string
 }
 
@@ -28,9 +29,13 @@ func parseProjectStart(body []byte) (projectStart, error) {
 	if len(start.eventID) > 512 {
 		return projectStart{}, errors.New("Invalid Live event ID")
 	}
-	session := liveFields(root["session"], "model", "instructions", "input", "audio", "delegation", "triggers", "safety_identifier", "speech_eagerness", "store")
-	if liveString(session["model"]) != auth.OpenAILiveModel {
-		return start, errors.New("Expected a Live session with session.model gpt-live-1.2")
+	session := liveFields(root["session"], "model", "instructions", "input", "audio", "delegation", "triggers", "safety_identifier", "speech_eagerness", "store", "wake_policy")
+	if !validLiveOptions(session) {
+		return start, errLiveOptions
+	}
+	start.model = liveString(session["model"])
+	if !auth.IsProjectLiveModel(start.model) {
+		return start, errors.New("Expected a Live session with session.model gpt-live-1.1 or gpt-live-1.2")
 	}
 	if raw := session["audio"]; raw != nil {
 		audio := liveFields(raw, "format", "output")
@@ -51,7 +56,7 @@ func parseProjectStart(body []byte) (projectStart, error) {
 }
 
 func (s projectStart) forModel(model string) ([]byte, error) {
-	if model == auth.OpenAILiveModel {
+	if model == s.model {
 		return s.body, nil
 	}
 	// Only configured OpenAI-compatible aliases can change the wire model.

@@ -50,6 +50,8 @@ type Handler struct {
 	clientSecrets    *clientSecretStore
 	secretRandom     io.Reader
 	mediaLimiter     mediaSessionLimiter
+	projectControl   projectControlCache
+	directProjects   projectReferences
 }
 
 func NewHandler(cfg *config.Config, manager *auth.Manager) *Handler {
@@ -127,6 +129,7 @@ func (h *Handler) Close() {
 	h.updateMu.Unlock()
 	h.calls.close()
 	h.liveSessions.close()
+	h.directProjects.close()
 	h.clientSecrets.close()
 	h.mediaLimiter.close()
 }

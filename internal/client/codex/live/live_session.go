@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pion/sdp/v3"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -20,8 +21,8 @@ import (
 )
 
 // HandleLiveSession exchanges one WebRTC offer with the public Live API.
-// A direct session belongs to the peers after signaling. A relay owns its
-// credential until the media peers close, the credential retires or shutdown.
+// One offer may be billable. Bind its exact lease before opening a control
+// connection, and never create a replacement offer after a failed attach.
 func (h *Handler) HandleLiveSession(c *gin.Context) {
 	runtime, admission, owner := h.beginProjectSession(c)
 	if admission == nil {
@@ -59,11 +60,19 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 		fail(http.StatusBadRequest, "invalid_live_offer", "Expected a WebRTC offer with Opus audio and optional sending H.264 video")
 		return
 	}
+	if payload.model == auth.OpenAILiveVoiceModel {
+		for _, m := range clientOffer.MediaDescriptions {
+			if m.MediaName.Media == "video" {
+				fail(http.StatusBadRequest, "live_video_unsupported", "Live 1.1 accepts audio only")
+				return
+			}
+		}
+	}
 	if runtime.mediaError != nil {
 		fail(http.StatusServiceUnavailable, "live_media_unavailable", "Live media configuration is unavailable")
 		return
 	}
-	lease, failure := h.acquireLiveSession(c, ctx, payload.delegation, body)
+	lease, failure := h.acquireProjectMedia(c, ctx, auth.ProjectMediaRequest{Model: payload.model, Delegation: payload.delegation, Body: body})
 	if failure != nil {
 		if failure.retry != "" && ctx.Err() == nil {
 			c.Header("Retry-After", failure.retry)
@@ -71,10 +80,32 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 		fail(failure.status, failure.code, failure.message)
 		return
 	}
+	setup := &projectRTCSetup{runtime: runtime, admission: admission, owner: owner, lease: lease}
+	h.exchangeLive(c, ctx, setup, payload, clientOffer)
+}
+
+type projectRTCSetup struct {
+	runtime   *handlerRuntime
+	admission *liveAdmission
+	owner     callOwner
+	lease     *auth.CodexLiveLease
+}
+
+// exchangeLive owns the single paid offer until successful delivery hands its
+// resources to either the media registry or a detached, expiring reference.
+func (h *Handler) exchangeLive(c *gin.Context, ctx context.Context, session *projectRTCSetup, payload liveSessionPayload, clientOffer *sdp.SessionDescription) {
+	runtime, admission, owner, lease := session.runtime, session.admission, session.owner, session.lease
+	fail := func(status int, code, message string) { liveSessionError(c, ctx, status, code, message) }
+	var err error
+	var valid bool
 	var media *pionMediaSession
 	var registered *liveCall
+	var detached *projectReference
 	delivered := false
 	defer func() {
+		if !delivered && detached != nil {
+			h.directProjects.remove(detached)
+		}
 		if registered == nil {
 			_ = media.Close()
 			lease.Close()
@@ -90,14 +121,17 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 	}
 	setup := lease.Context()
 	offer := clientOffer
+	automatic := runtime.mode == config.LiveMediaAuto && h.projectControl.supports(selected)
 	var reservation *callReservation
-	if runtime.media != nil {
+	if runtime.mode != config.LiveMediaDirect {
 		reservation = h.liveSessions.reserve()
 		if reservation == nil {
-			fail(http.StatusServiceUnavailable, "live_media_capacity", "Live media relay is at capacity")
+			fail(http.StatusServiceUnavailable, "live_media_capacity", "Live session registry is at capacity")
 			return
 		}
 		defer reservation.release()
+	}
+	if runtime.media != nil && !automatic {
 		proxyURL := selected.EffectiveProxyURL()
 		if proxyURL == "" {
 			proxyURL = runtime.mediaProxyURL
@@ -137,11 +171,9 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 		fail(http.StatusBadGateway, "invalid_live_answer", "Expected a Live session ID and a compatible WebRTC answer accepting the offered media")
 		return
 	}
-	meter := h.newSessionUsage(ctx, selected, lease.Model(), usage.TransportHTTP, true)
+	meter := h.newSessionUsage(ctx, selected, payload.model, usage.TransportHTTP, true)
 	meter.rtc = webRTCUsage{mode: runtime.mode, relay: media != nil}
-	// A project session is billable at creation. Auto selects the relay up
-	// front rather than replaying a paid offer if attachment is unavailable.
-	if runtime.mode == config.LiveMediaAuto {
+	if runtime.mode == config.LiveMediaAuto && !automatic {
 		meter.rtc.fallback = "single_offer"
 	}
 	meter.delegation = payload.delegation
@@ -160,8 +192,40 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 		fail(http.StatusBadGateway, "invalid_live_answer", "Invalid Live answer size")
 		return
 	}
-	registered, err = h.commitLiveSession(admission, lease, media, reservation, owner, id)
+	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: meter, project: &projectCall{model: payload.model, delegation: payload.delegation}}
+	if reservation != nil && !reservation.holdID(call.id) {
+		fail(503, "live_session_conflict", "Session ID already in use")
+		return
+	}
+	if automatic && callIDPattern.MatchString(id) {
+		target := h.liveControlTarget(lease, id, runtime.mediaProxyURL)
+		link, _ := target.open(ctx, false)
+		meter.rtc.automatic = true
+		if link != nil {
+			call.control = newAutoControl(target, link)
+		} else {
+			// The SDP has already been accepted. A failed attach cannot
+			// safely turn this into a second, relay-backed paid session.
+			meter.rtc.failed = true
+		}
+	}
+	if media == nil && call.control == nil {
+		err = admission.commitWith(func() error {
+			if cause := context.Cause(lease.Context()); cause != nil {
+				return cause
+			}
+			if !callIDPattern.MatchString(id) {
+				return nil
+			}
+			detached = newProjectReference(id, owner, lease, call.project)
+			detached.meter = meter
+			return h.directProjects.put(detached, callSessionLifetime)
+		})
+	} else {
+		registered, err = h.commitLiveSession(admission, call, media, reservation)
+	}
 	if err != nil {
+		call.control.stop()
 		fail(http.StatusServiceUnavailable, "live_setup_failed", "Live session could not be registered")
 		return
 	}
@@ -174,26 +238,32 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 	c.Status(http.StatusCreated)
 	n, err := c.Writer.Write(response)
 	delivered = err == nil && n == len(response) && ctx.Err() == nil
-	if delivered && media == nil {
-		// Direct project peers have no proxy-owned control channel.
+	if delivered && registered == nil && detached == nil {
 		meter.finish()
+	}
+	if delivered && registered != nil && registered.control != nil {
+		registered.control.start(h.liveSessions, registered)
 	}
 }
 
 // Use a separate store so legacy sideband and hangup cannot reach public
 // sessions. Only a successful commit transfers cleanup to the store.
-func (h *Handler) commitLiveSession(admission *liveAdmission, lease *auth.CodexLiveLease, media *pionMediaSession, reservation *callReservation, owner callOwner, id string) (*liveCall, error) {
-	if media == nil {
-		return nil, admission.commitWith(func() error { return context.Cause(lease.Context()) })
+func (h *Handler) commitLiveSession(admission *liveAdmission, call *liveCall, media *pionMediaSession, reservation *callReservation) (*liveCall, error) {
+	if media != nil {
+		call.onClose = func() { _ = media.Close() }
 	}
-	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: media.usage.Load(), onClose: func() { _ = media.Close() }}
 	err := admission.commitWith(func() error {
+		if media == nil {
+			return reservation.publish(call)
+		}
 		return media.Commit(func() error { return reservation.publish(call) })
 	})
 	if err != nil {
 		return nil, err
 	}
-	media.SetCloseHandler(func(error) { h.liveSessions.remove(call) })
+	if media != nil {
+		media.SetCloseHandler(func(error) { h.liveSessions.remove(call) })
+	}
 	return call, nil
 }
 

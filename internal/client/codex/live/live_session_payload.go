@@ -69,8 +69,8 @@ func liveString(raw json.RawMessage) string {
 }
 
 type liveSessionPayload struct {
-	session           map[string]json.RawMessage
-	offer, delegation string
+	session                  map[string]json.RawMessage
+	offer, delegation, model string
 }
 
 func parseLiveSession(body []byte) (liveSessionPayload, error) {
@@ -84,37 +84,31 @@ func parseLiveSession(body []byte) (liveSessionPayload, error) {
 	if len(p.offer) > maxLiveSDP {
 		return p, errLiveTooLarge
 	}
-	p.session = liveFields(root["session"], "model", "instructions", "audio", "voice", "language", "standby", "turn_detection", "output_modalities", "max_output_tokens", "truncation", "temperature", "metadata", "delegation")
-	if p.session == nil {
+	p.session = liveFields(root["session"], "model", "instructions", "audio", "voice", "language", "standby", "turn_detection", "output_modalities", "max_output_tokens", "truncation", "temperature", "metadata", "delegation", "input", "safety_identifier", "wake_policy", "speech_eagerness", "store", "client", "triggers")
+	if !validLiveOptions(p.session) {
 		return p, errors.New("Invalid or unsupported Live session options")
 	}
-	if liveString(p.session["model"]) != auth.OpenAILiveModel {
-		return p, errors.New("Live sessions require session.model gpt-live-1.2")
+	p.model = liveString(p.session["model"])
+	if !auth.IsProjectLiveModel(p.model) {
+		return p, errors.New("Live sessions require session.model gpt-live-1.1 or gpt-live-1.2")
 	}
 	if raw := p.session["audio"]; raw != nil {
 		audio := liveFields(raw, "input", "output", "voice")
 		if audio == nil || (audio["input"] != nil && liveFields(audio["input"], "noise_reduction", "turn_detection", "language") == nil) ||
-			(audio["output"] != nil && liveFields(audio["output"], "voice", "speed", "language") == nil) {
+			(audio["output"] != nil && liveFields(audio["output"], "voice", "speed", "language", "gain_db") == nil) {
 			return p, errors.New("Unsupported Live audio option, WebRTC negotiates audio formats through SDP")
 		}
 	}
 	if raw := p.session["delegation"]; raw != nil {
-		p.delegation = liveResponsesModel(raw)
-		if p.delegation == "" {
-			return p, errors.New("Only configured Responses delegation with optional web_search is supported")
+		if !bytes.Equal(raw, []byte("null")) {
+			model, ok := projectDelegation(raw, "", false)
+			if !ok {
+				return p, errors.New("Expected client delegation or a configured Responses backend")
+			}
+			p.delegation = model
 		}
 	}
 	return p, nil
-}
-
-// Delegation runs on the selected project. Never accept a caller-supplied
-// service URL, authorization headers, remote tools or an implicit model.
-func liveResponsesModel(raw json.RawMessage) string {
-	delegation := liveFields(raw, "type", "responses")
-	if liveString(delegation["type"]) != "responses" {
-		return ""
-	}
-	return liveBackendModel(liveFields(delegation["responses"], "model", "instructions", "tools", "tool_choice"), "")
 }
 
 // Updates may omit the model, but cannot select a different project backend.

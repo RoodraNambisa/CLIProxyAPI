@@ -125,9 +125,21 @@ func (a *autoControl) join(c *gin.Context, r *liveRequest, ctx context.Context, 
 	if r.keepalive > 0 {
 		go websocketHeartbeat(relay, cancel, conn, peer.activity, r.keepalive)
 	}
-	err = conn.WriteMessage(websocket.TextMessage, a.greeting)
+	if len(a.greeting) > 0 {
+		err = conn.WriteMessage(websocket.TextMessage, a.greeting)
+	}
 	close(peer.ready)
-	if err == nil {
+	if err == nil && call.project != nil {
+		err = readProjectCommands(conn, func(data []byte) error {
+			link := a.currentLink(relay)
+			if link == nil {
+				return errControlUnavailable
+			}
+			link.writer.Lock()
+			defer link.writer.Unlock()
+			return link.conn.WriteMessage(websocket.TextMessage, data)
+		}, call.project.allows)
+	} else if err == nil {
 		err = copyWebsocket(peer, conn, nil, cancel, &r.capture, true)
 	}
 	cancel(err)

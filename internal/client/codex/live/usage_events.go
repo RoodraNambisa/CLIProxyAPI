@@ -84,6 +84,7 @@ func (f *usageFrame) complete(meter *sessionUsage) {
 // The two control paths can carry the same response under different event IDs.
 // Retain only the response digest and numeric evidence, never an event or its output.
 type usageEvent struct {
+	eventID   [sha256.Size]byte
 	kind      string
 	id        [sha256.Size]byte
 	delegated bool
@@ -116,6 +117,9 @@ func parseUsageEvent(data []byte) (usageEvent, bool) {
 		return usageEvent{}, false
 	}
 	e := usageEvent{kind: kind}
+	if id := gjson.GetBytes(data, "event_id").Str; id != "" {
+		e.eventID = sha256.Sum256([]byte(id))
+	}
 	switch kind {
 	case "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.failed", "error":
 		return usageEvent{}, false
@@ -250,4 +254,33 @@ func realtimeTokens(u gjson.Result) (usage.Detail, string) {
 	default:
 		return d, "reported"
 	}
+}
+
+// Sidebands replay a short suffix on every attachment. Retain bounded
+// digests for meter events only. Reflected audio has no ID and is ignored.
+type usageEventWindow struct {
+	ids    map[[sha256.Size]byte]struct{}
+	order  [][sha256.Size]byte
+	cursor int
+}
+
+func (w *usageEventWindow) duplicate(id [sha256.Size]byte) bool {
+	if id == ([sha256.Size]byte{}) {
+		return false
+	}
+	if _, exists := w.ids[id]; exists {
+		return true
+	}
+	if w.ids == nil {
+		w.ids = make(map[[sha256.Size]byte]struct{})
+	}
+	if len(w.order) < 256 {
+		w.order = append(w.order, id)
+	} else {
+		delete(w.ids, w.order[w.cursor])
+		w.order[w.cursor] = id
+		w.cursor = (w.cursor + 1) % len(w.order)
+	}
+	w.ids[id] = struct{}{}
+	return false
 }

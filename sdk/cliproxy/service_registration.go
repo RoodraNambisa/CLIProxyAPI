@@ -218,7 +218,7 @@ func (s *Service) codexRegistrationModels(a *coreauth.Auth, authKind string, exc
 			if model == nil || !registry.IsCodexRealtimeModel(modelInfoUpstreamID(model)) {
 				return false
 			}
-			return model.ID != coreauth.OpenAILiveModel || !coreauth.CodexProjectLiveEnabled(s.cfg, a)
+			return model.ID != modelInfoUpstreamID(model) || !coreauth.CodexProjectModelEnabled(s.cfg, a, model.ID)
 		})
 	} else {
 		if codexLiveEnabled(s.cfg) && coreauth.SupportsCodexLive(a) {
@@ -363,7 +363,7 @@ func (s *Service) registerRoutingCatalog(a *coreauth.Auth, provider string, mode
 		// The project session envelope has no prefix field. Never expose a
 		// generated prefixed route that the project endpoint cannot accept.
 		visible = slices.DeleteFunc(visible, func(model *ModelInfo) bool {
-			return model != nil && model.UpstreamID == coreauth.OpenAILiveModel && model.ID != coreauth.OpenAILiveModel
+			return model != nil && coreauth.IsProjectLiveModel(model.UpstreamID) && model.ID != model.UpstreamID
 		})
 	}
 	if len(allowed) == len(models) {

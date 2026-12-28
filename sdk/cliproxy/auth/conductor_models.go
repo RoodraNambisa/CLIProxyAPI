@@ -143,8 +143,8 @@ func (m modelResolver) modelCandidatesForProtocol(auth *Auth, executionRouteMode
 			pool = slices.DeleteFunc(pool, func(id string) bool {
 				return registry.IsCodexRealtimeModel(canonicalModelKey(id))
 			})
-		} else if slices.Contains(pool, OpenAILiveModel) {
-			return []string{OpenAILiveModel}
+		} else if slices.Contains(pool, requestedModel) {
+			return []string{requestedModel}
 		}
 		if len(pool) <= 1 {
 			return pool

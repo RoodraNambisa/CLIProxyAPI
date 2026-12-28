@@ -16,13 +16,20 @@ import (
 
 // OpenAILiveModel is the project WebRTC and primary WebSocket model, independent of Codex OAuth.
 const OpenAILiveModel = "gpt-live-1.2"
+const OpenAILiveVoiceModel = "gpt-live-1.1"
+
+func IsProjectLiveModel(model string) bool {
+	return model == OpenAILiveModel || model == OpenAILiveVoiceModel
+}
+
 const openAILiveFormat translator.Format = "openai-live-sessions"
 
 type openAILiveRoute struct {
-	catalog            schedulingModels
-	cfg                *config.Config
-	providers          []string
-	target, delegation string
+	catalog                   schedulingModels
+	cfg                       *config.Config
+	providers                 []string
+	target, delegation, model string
+	instance                  string
 }
 
 // Keep the selector's 429 and retry hints intact. Only the Live response
@@ -39,11 +46,35 @@ func (e *openAILiveCooldown) LiveCooldownStatusCode() int { return e.clientStatu
 // AcquireOpenAILiveSession selects one registered project API credential.
 // The caller restricts providers to the authenticated client's allowed set.
 func (m *Manager) AcquireOpenAILiveSession(ctx, lifetime context.Context, providers []string, delegation string, body []byte) (*CodexLiveLease, error) {
+	return m.acquireProjectMedia(ctx, lifetime, providers, ProjectMediaRequest{Model: OpenAILiveModel, Delegation: delegation, Body: body})
+}
+
+// ProjectMediaRequest names an explicitly selected upstream surface. A
+// continuation can additionally pin the credential and its runtime instance.
+type ProjectMediaRequest struct {
+	Model, Delegation, AuthID, Instance string
+	Body                                []byte
+}
+
+func (m *Manager) AcquireProjectMedia(ctx, lifetime context.Context, providers []string, request ProjectMediaRequest) (*CodexLiveLease, error) {
+	if !projectModelEnabled(m.currentConfig(), request.Model) {
+		return nil, &Error{Code: "project_media_disabled", Message: "Project media is not enabled for this model", HTTPStatus: http.StatusNotFound}
+	}
+	return m.acquireProjectMedia(ctx, lifetime, providers, request)
+}
+
+func (m *Manager) acquireProjectMedia(ctx, lifetime context.Context, providers []string, request ProjectMediaRequest) (*CodexLiveLease, error) {
 	if lifetime == nil {
 		return nil, &Error{Code: "invalid_request", Message: "live session lifetime is required", HTTPStatus: http.StatusBadRequest}
 	}
-	route := &openAILiveRoute{catalog: m.models, cfg: m.currentConfig(), providers: providers, target: sdkaccess.CredentialTargetAuthID(ctx), delegation: delegation}
-	lease, err := m.acquireLive(ctx, lifetime, OpenAILiveModel, core.Options{OriginalRequest: body}, route, openAILiveFormat)
+	route := &openAILiveRoute{catalog: m.models, cfg: m.currentConfig(), providers: providers, target: sdkaccess.CredentialTargetAuthID(ctx), delegation: request.Delegation, model: request.Model, instance: request.Instance}
+	if request.AuthID != "" {
+		if route.target != "" && route.target != request.AuthID {
+			return nil, &Error{Code: "project_mismatch", Message: "Project credential mismatch", HTTPStatus: http.StatusForbidden}
+		}
+		route.target = request.AuthID
+	}
+	lease, err := m.acquireLive(ctx, lifetime, request.Model, core.Options{OriginalRequest: request.Body}, route, openAILiveFormat)
 	var cooldown *modelCooldownError
 	if err != nil && errors.As(err, &cooldown) && statusCodeFromError(err) == http.StatusTooManyRequests {
 		policy := config.SDKConfig{CooldownStatusCode: route.cfg.Routing.Cooldown.StatusCode}
@@ -115,7 +146,7 @@ func (r *openAILiveRoute) models(a *Auth) []config.OpenAICompatibilityModel {
 }
 
 func (r *openAILiveRoute) allows(a *Auth) bool {
-	if !supportsOpenAILive(a) || (r.target != "" && a.ID != r.target) || !slices.Contains(r.providers, a.ExecutionProvider()) {
+	if !supportsOpenAILive(a) || (r.instance != "" && a.RuntimeInstanceID() != r.instance) || (r.target != "" && a.ID != r.target) || !slices.Contains(r.providers, a.ExecutionProvider()) {
 		return false
 	}
 	// Delegation runs on the same project. It must be available by its original name.
@@ -130,11 +161,11 @@ func (r *openAILiveRoute) allows(a *Auth) bool {
 	}
 	if a.Provider == "codex" {
 		key := codexProjectKey(r.cfg, a)
-		if key == nil || !codexProjectDeclares(key, OpenAILiveModel) {
+		if !projectModelEnabled(r.cfg, r.model) || key == nil || !codexProjectDeclares(key, r.model) {
 			return false
 		}
 		reg := r.catalog
-		if reg.ClientRealtimeModel(a.ID, OpenAILiveModel).ID != OpenAILiveModel || !reg.ClientModelAvailable(a.ID, OpenAILiveModel) {
+		if reg.ClientRealtimeModel(a.ID, r.model).ID != r.model || !reg.ClientModelAvailable(a.ID, r.model) {
 			return false
 		}
 		if r.delegation == "" {
@@ -145,7 +176,7 @@ func (r *openAILiveRoute) allows(a *Auth) bool {
 	}
 	models := r.models(a)
 	if !slices.ContainsFunc(models, func(model config.OpenAICompatibilityModel) bool {
-		return model.Alias == OpenAILiveModel || model.Alias == "" && model.Name == OpenAILiveModel
+		return model.Alias == r.model || model.Alias == "" && model.Name == r.model
 	}) {
 		return false
 	}
@@ -156,23 +187,34 @@ func (r *openAILiveRoute) allows(a *Auth) bool {
 
 func (r *openAILiveRoute) supportsModel(a *Auth, upstream string) bool {
 	if a.Provider == "codex" {
-		return upstream == OpenAILiveModel
+		return upstream == r.model
 	}
-	return slices.Contains(resolveModelAliasPoolFromConfigModels(OpenAILiveModel, r.models(a)), upstream)
+	return slices.Contains(resolveModelAliasPoolFromConfigModels(r.model, r.models(a)), upstream)
 }
 
 // CodexProjectLiveEnabled is shared by registration and selection. Neither a
 // Responses WebSocket flag nor an OAuth catalog authorizes project traffic.
 func CodexProjectLiveEnabled(cfg *config.Config, a *Auth) bool {
+	return CodexProjectModelEnabled(cfg, a, OpenAILiveModel)
+}
+
+func projectModelEnabled(cfg *config.Config, model string) bool {
+	return cfg != nil && cfg.Multimedia.LiveSessions && IsProjectLiveModel(model)
+}
+
+func CodexProjectModelEnabled(cfg *config.Config, a *Auth, model string) bool {
+	if !projectModelEnabled(cfg, model) {
+		return false
+	}
 	if !supportsOpenAILive(a) || a.Provider != "codex" {
 		return false
 	}
 	key := codexProjectKey(cfg, a)
-	return key != nil && codexProjectDeclares(key, OpenAILiveModel)
+	return key != nil && codexProjectDeclares(key, model)
 }
 
 func codexProjectKey(cfg *config.Config, a *Auth) *config.CodexKey {
-	if cfg == nil || !cfg.Multimedia.LiveSessions {
+	if cfg == nil {
 		return nil
 	}
 	id := a.Attributes["config_id"]
@@ -231,4 +273,19 @@ func projectHeadersMatch(headers, attrs map[string]string) bool {
 		}
 	}
 	return n == len(headers)
+}
+
+// ProjectMediaAllowed revalidates the existing credential without picking a
+// replacement or reserving a second admission slot on a control connection.
+func (m *Manager) ProjectMediaAllowed(ctx context.Context, lease *CodexLiveLease, model, delegation string) bool {
+	if m == nil || lease == nil || lease.Context().Err() != nil {
+		return false
+	}
+	a := lease.CloneAuth()
+	cfg := m.currentConfig()
+	if !projectModelEnabled(cfg, model) {
+		return false
+	}
+	r := openAILiveRoute{catalog: m.models, cfg: cfg, providers: []string{a.ExecutionProvider()}, target: sdkaccess.CredentialTargetAuthID(ctx), model: model, delegation: delegation}
+	return r.allows(a) && r.supportsModel(a, lease.Model())
 }

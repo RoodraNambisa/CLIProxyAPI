@@ -24,9 +24,10 @@ const (
 )
 
 type controlTarget struct {
-	lease   *auth.CodexLiveLease
-	url     string
-	headers http.Header
+	projectDial func(context.Context) (*controlLink, int)
+	lease       *auth.CodexLiveLease
+	url         string
+	headers     http.Header
 }
 
 type controlLink struct {
@@ -99,6 +100,9 @@ func (t controlTarget) open(ctx context.Context, initial bool) (*controlLink, in
 func (t controlTarget) dial(ctx context.Context, initial bool) (*controlLink, int) {
 	ctx, cancel := context.WithTimeout(ctx, controlHandshakeTimeout)
 	defer cancel()
+	if t.projectDial != nil {
+		return t.projectDial(ctx)
+	}
 	conn, response, err := t.lease.DialSessionWebsocket(ctx, t.url, t.headers, nil)
 	closeRealtimeResponse(response)
 	if err != nil {

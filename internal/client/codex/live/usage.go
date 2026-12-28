@@ -36,6 +36,7 @@ type sessionUsage struct {
 
 	mu                         sync.Mutex
 	responses                  map[responseKey]time.Time
+	events                     usageEventWindow
 	pending                    []usage.Record
 	duration                   liveDuration
 	speech                     *speechUsage
@@ -100,7 +101,7 @@ func (s *sessionUsage) upstreamClosed() bool {
 func (s *sessionUsage) apply(e usageEvent, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.finished {
+	if s.finished || s.events.duplicate(e.eventID) {
 		return
 	}
 	s.flush()
@@ -362,4 +363,10 @@ func (s *sessionUsage) settleDuration(now time.Time, complete bool) {
 	r := s.base
 	r.Media = m
 	s.settled = s.publish(r, now)
+}
+
+func (s *sessionUsage) markFailed() {
+	s.mu.Lock()
+	s.base.Failed = true
+	s.mu.Unlock()
 }

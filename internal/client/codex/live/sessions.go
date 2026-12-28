@@ -39,6 +39,7 @@ func requestCallOwner(c *gin.Context) (callOwner, bool) {
 }
 
 type liveCall struct {
+	project         *projectCall
 	control         *autoControl
 	usage           *sessionUsage
 	mediaDone       <-chan struct{}
@@ -57,8 +58,10 @@ func (s *liveCall) close() {
 		if s.onClose != nil {
 			s.onClose()
 		}
-		s.usage.finish()
-		s.lease.Close()
+		if s.project == nil || !s.project.primary {
+			s.usage.finish()
+			s.lease.Close()
+		}
 	})
 }
 

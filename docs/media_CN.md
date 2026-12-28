@@ -10,8 +10,8 @@
 | Codex OAuth 直连 Realtime WebSocket | `GET /v1/realtime?model=gpt-realtime-2.1`，升级到 WebSocket | 启用 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
 | 实时转写 | `GET /v1/realtime?intent=transcription`，升级到 WebSocket | 开启 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
 | 实时翻译 | `GET /v1/realtime/translations?model=gpt-realtime-translate`，升级到 WebSocket | 同上 |
-| 项目端双向语音和事件 | `GET /v1/live/sessions`，升级到 WebSocket | 声明了 `gpt-live-1.2` 的 OpenAI 兼容或 Codex API 渠道 |
-| 项目端实时语音和单路视频上行 | `POST /v1/live/sessions` | 声明了 `gpt-live-1.2` 的 OpenAI 兼容或 Codex API 渠道 |
+| 项目端双向语音和事件 | `GET /v1/live/sessions`，升级到 WebSocket | 声明了 `gpt-live-1.1` 或 `gpt-live-1.2` 的项目渠道（视频用 1.2） |
+| 项目端实时语音和单路视频上行 | `POST /v1/live/sessions` | 声明了 `gpt-live-1.1` 或 `gpt-live-1.2` 的项目渠道（视频用 1.2） |
 
 客户端调用以上接口使用 CPA 的调用密钥。管理控制台的登录密钥仅用于管理接口。请先确认所用账号、项目和文件的授权范围。模型目录可见、文件上传成功、视频读取成功是三件事。
 
@@ -48,7 +48,7 @@ codex:
 - **建连前**。使用自动或中继时，先确认中继的 UDP 端口、公网地址、容量及 ICE 设置可用。直连会让媒体服务看到客户端网络出口。控制连接也可能收到转写或其他事件，请按数据处理要求选择。自动采集无需开启请求抓取。
 - **选择路径**。Codex 的 `quicksilver=v2` 通话取得上游 ID 后，CPA 在交付 SDP 前连接该通话的控制通道并等待 `session.started`。暂时性连接错误最多重试一次。仍然不可用时，只有成功挂断原通话才会使用同一凭证重新协商一次中继。无法确认清理时返回 `realtime_cleanup_unconfirmed`。原始建连失败、认证拒绝、限流、客户端取消均不会通过重新创建通话绕过。显式指定其他控制协议时直接采用中继。
 - **通话中**。同一调用方随后加入时共享控制连接。控制通道中断后只尝试重连原通话，不重放已经发送的命令。客户端拿到 SDP 后，CPA 无法单方面将媒体改走中继。若信令成功但 ICE 或 DTLS 无法连通，请在客户端结束旧通话后用中继重新发起。
-- **项目渠道**。公开 Live 的[控制接口](https://developers.openai.com/api/docs/guides/realtime-server-controls)与 Codex OAuth 不同，且新建项目会话可能产生[初始化费用](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live#webrtc-initialization-charges)。自动模式直接使用中继，避免因第二次提交重复计费。需要直连时选择 `direct`。
+- **项目渠道**。自动模式在官方地址优先直连并附加[控制连接](https://developers.openai.com/api/docs/guides/voice-server-controls?api=live)。未知兼容网关先走一次中继。该凭证手动附加成功后，接下来 15 分钟内自动模式可选直连。若网关明确返回 404、405 或 501，后续 15 分钟优先中继。已提交的建连请求可能产生[初始化费用](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live#webrtc-initialization-charges)，附加失败时只重试控制连接，保留已经创建的媒体会话。
 
 ## Codex 录音附件
 
@@ -178,7 +178,7 @@ jq -n --arg id "$file_id" '{
 
 开启「项目 API Key · 实时会话」后，将 Base URL 指向支持 Live 的上游 API 根目录，例如 `https://api.openai.com/v1`。两类渠道各自使用配置的密钥和地址。
 
-- **Codex API** 需要在该渠道的模型列表明确填写原名 `gpt-live-1.2`，别名留空或与原名相同。用其他模型冒充这个名称、只开启 Responses WebSocket、使用默认模型或排除该模型均不会获得此权限。
+- **Codex API** 需要在该渠道的模型列表明确填写原名 `gpt-live-1.1` 或 `gpt-live-1.2`，别名留空或与原名相同。用其他模型冒充这个名称、只开启 Responses WebSocket、使用默认模型或排除该模型均不会获得此权限。
 - **OpenAI 兼容** 沿用渠道及单个密钥上的模型设置。指定了 Responses 委派时，两类渠道都要求同一密钥同时允许委派模型的原名。
 
 ### WebSocket 语音
@@ -228,8 +228,16 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 
 - `createLiveSession` 代表应用后端向 CPA 发起一次 `POST /v1/live/sessions` 的调用。`201` 响应包含 `session.id` 和 `transport.sdp`。JSON 最大 256 KiB，SDP 最大 64 KiB。建立会话可能产生费用，失败后请先核查再重发。
 - 支持 Opus 音频、可选的单路 H.264 上行和可选事件通道。收到 SDP 应答后，检查 ICE 连接、上行轨的 `bytesSent`、对端收到的帧及实际回答。只收到 201 不能证明媒体已经传通。
-- 默认直连时 CPA 只处理信令。开启中继后，CPA 转发音视频和协商好的事件通道。按网络环境配置 UDP、外部地址和 ICE。`max-video-kbps` 取 64–100000，0 或未填使用 4000。超过允许的突发预算将终止该会话。此值是中继保护上限，客户端仍应设置合理的编码码率。
+- 默认直连时 CPA 处理建连信令和可选的控制连接。开启中继后，CPA 转发音视频和协商好的事件通道。按网络环境配置 UDP、外部地址和 ICE。`max-video-kbps` 取 64–100000，0 或未填使用 4000。超过允许的突发预算将终止该会话。此值是中继保护上限，客户端仍应设置合理的编码码率。
 - 公共 Live API 独立于 ChatGPT 桌面端的 [Skydive](https://learn.chatgpt.com/docs/features/skydive)。该入口不提供桌面控制功能。
+
+### 项目控制连接
+
+同一 CPA 调用方可用 `GET /v1/live/sessions/{session_id}/attach` 加入已经创建的会话。请把握手升级为 WebSocket。只接受本实例创建、尚未结束的会话。主连接和控制连接使用同一个项目凭证，不能通过查询参数或控制消息更换项目。一个会话只允许一位外部控制端，自动计量已附加时与它共享连接。
+
+- `gpt-live-1.1` 支持语音。`gpt-live-1.2` 还支持 WebRTC 视频。新建会话可以设置 `input`、`speech_eagerness`、`wake_policy`、`audio.output.gain_db`（−12 至 12）及客户端委派。WebRTC 的 `client.data_channel` 用于限制前端可收发的事件。
+- 上游附加时可能重放最近 3 秒的事件，包括输入、输出音频。自动计量只读取用量相关事件，不保存录音。应用执行工具前也要按 `event_id` 去重，避免重新加入后再次执行。
+- 纯直连在信令完成后释放请求名额。未加入的归属记录保留一小时，服务重启会清空。未收到可用事件的记录到期后标记未知。建议在应用结束通话前发送 `session.close`，等到 `session.closed` 再挂断。
 
 ## 实时用量
 
@@ -242,7 +250,7 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 | 项目 Live 主 WebSocket | `session.usage.updated` 是累计快照，`session.closed` 的最终时长只计一次。提前断开时保留已有快照并标记为部分用量。委派的 `response.event` 按响应 ID 单独去重计量。 |
 | Realtime WebSocket | 上游 `response.done` 的实际用量。每轮按响应 ID 去重，后续轮次继续累计用量。 |
 | Codex OAuth WebRTC 直连 | 自动模式由 CPA 建立控制连接。选择直连且只有 SDP 经过 CPA 时，CPA 看不到结算事件。 |
-| WebRTC 中继 | 可读取上游数据通道中的用量。与控制连接共享去重状态。项目 Live 直连时 CPA 只处理建连信令。 |
+| WebRTC 中继 | 可读取上游数据通道中的用量。与控制连接共享去重状态。项目 Live 直连时，附加控制连接可接收用量。只有建连信令时金额未知。 |
 
 请求明细分别显示策略、实际媒体路径、控制连接来源、重连次数及适用的中继或用量缺失原因。媒体路径表示协商结果，只有实际音视频收发才能验证通话质量。控制连接成功也不能保证上游一定返回用量。
 

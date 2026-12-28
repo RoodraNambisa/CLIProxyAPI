@@ -46,10 +46,10 @@ type projectFailure struct {
 	code, message, retry string
 }
 
-func (h *Handler) acquireLiveSession(c *gin.Context, ctx context.Context, delegation string, body []byte) (*auth.CodexLiveLease, *projectFailure) {
+func (h *Handler) acquireProjectMedia(c *gin.Context, ctx context.Context, request auth.ProjectMediaRequest) (*auth.CodexLiveLease, *projectFailure) {
 	var providers []string
 	denied := false
-	for _, provider := range h.manager.ModelDirectory().GetRoutingModelProviders(auth.OpenAILiveModel) {
+	for _, provider := range h.manager.ModelDirectory().GetRoutingModelProviders(request.Model) {
 		if !handlers.ExecutionProviderAllowedForGin(c, provider) {
 			denied = true
 			continue
@@ -63,7 +63,7 @@ func (h *Handler) acquireLiveSession(c *gin.Context, ctx context.Context, delega
 	if metadata, ok := usage.RequestMetadataFromContext(ctx); ok {
 		lifetime = usage.WithRequestMetadata(lifetime, metadata)
 	}
-	lease, err := h.manager.AcquireOpenAILiveSession(ctx, lifetime, providers, delegation, body)
+	lease, err := h.manager.AcquireProjectMedia(ctx, lifetime, providers, request)
 	if err == nil {
 		return lease, nil
 	}
@@ -78,5 +78,5 @@ func (h *Handler) acquireLiveSession(c *gin.Context, ctx context.Context, delega
 	if status == http.StatusTooManyRequests {
 		return nil, &projectFailure{status: status, code: "live_rate_limited", message: "Live session request limit reached"}
 	}
-	return nil, &projectFailure{status: status, code: "live_auth_unavailable", message: "No eligible project API key. Configure gpt-live-1.2 on an OpenAI-compatible or Codex API channel."}
+	return nil, &projectFailure{status: status, code: "live_auth_unavailable", message: "No eligible project API key. Configure this model on an OpenAI-compatible or Codex API channel."}
 }
