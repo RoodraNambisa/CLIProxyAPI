@@ -2,7 +2,7 @@
 
 [文本价格表](../internal/config/usage_default_prices.go)收录 78 个模型 ID，[多模态价格表](../internal/config/usage_media_prices.go)收录 24 个模型 ID。在「使用统计 → 模型价格」中查找或覆盖。按去除首尾空白并转成小写的完整 ID 匹配，缺少价格的模型显示为未定价。
 
-截至 2026-12-15，文本表列出 78 个 Standard 文本价，其中 23 个有长上下文价。[加速价表](../internal/config/usage_accelerated_prices.go)有 20 个 Fast 价和 4 个 Ultrafast 价。单位为美元 / 百万 Token。三项依次为**未缓存输入、输出、缓存读取**。例如 `gpt-6.3-astra` 为 8 / 40 / 0.40。已命中的输入只按缓存读取价计算。
+截至 2026-12-28，文本表列出 80 个 Standard 文本价，其中 23 个有长上下文价。[加速价表](../internal/config/usage_accelerated_prices.go)有 20 个 Fast 价和 4 个 Ultrafast 价。单位为美元 / 百万 Token。三项依次为**未缓存输入、输出、缓存读取**。例如 `gpt-6.3-astra` 为 8 / 40 / 0.40。已命中的输入只按缓存读取价计算。
 
 | 厂商 | ID 数 | 官方依据 | 主要未标价范围 |
 | --- | ---: | --- | --- |
@@ -12,6 +12,8 @@
 | xAI | 7 | [Grok 标准价](https://docs.grok.com/developers/pricing) 和 4.20 的 [推理版](https://docs.grok.com/developers/models/grok-4.20-0309-reasoning)、[非推理版](https://docs.grok.com/developers/models/grok-4.20-0309-non-reasoning)、[多智能体版](https://docs.grok.com/developers/models/grok-4.20-multi-agent-0309) | Grok 3 Mini、Build、Fast 等 |
 | Moonshot AI | 3 | [Kimi API 计费说明](https://platform.moonshot.ai/docs/pricing/chat) 和 [官方模型价格卡](https://platform.kimi.ai/) | `kimi-k2`、`kimi-k2-thinking`、`kimi-k2.5` |
 | Z.AI | 9 | [GLM 美元公开价](https://docs.z.ai/guides/overview/pricing) | 未明确映射到官方型号的渠道 ID |
+
+[Claude Opus 5.6 和 Sonnet 5.6](https://platform.claude.com/docs/en/about-claude/pricing) 的标准输入、输出、缓存读取价格分别为 `4 / 20 / 0.20` 和 `2 / 10 / 0.10`。只按明确匹配的模型 ID 计价，第三方渠道的同名模型以实际账单为准。
 
 [DeepSeek](https://api-docs.deepseek.com/quick_start/pricing) 单价按峰谷时段变化，当前三项固定单价无法自动区分时段，按需设置自定义价。GLM 价目表里的限时免费项目是缓存存储，缓存命中按正常读取价计算。Claude Haiku 5.5 在输入超过 10 万 Token 时使用长档。
 

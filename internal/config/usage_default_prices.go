@@ -6,7 +6,7 @@ import (
 )
 
 // UsageModelPricesAsOf is the date of the built-in API price snapshot.
-const UsageModelPricesAsOf = "2026-12-15"
+const UsageModelPricesAsOf = "2026-12-28"
 
 // DefaultUsageModelPrices returns a fresh map of standard short-context text
 // prices by exact lowercase model ID, without user overrides.
@@ -58,6 +58,8 @@ func DefaultUsageModelPrices() map[string]UsageModelPrice {
 		"claude-fable-5-2":           price(8, 40, 0.2),
 		"claude-fable-5-1":           price(10, 50, 0.25),
 		"claude-fable-5":             price(10, 50, 1),
+		"claude-opus-5-6":            price(4, 20, 0.20),
+		"claude-sonnet-5-6":          price(2, 10, 0.10),
 		"claude-opus-5-5":            price(4, 20, 0.2),
 		"claude-opus-5":              price(5, 25, 0.5),
 		"claude-opus-4-8":            price(5, 25, 0.5),

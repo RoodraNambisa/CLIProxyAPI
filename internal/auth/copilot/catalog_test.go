@@ -174,3 +174,24 @@ func TestTokenTrustedEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogClaude56AndHelium(t *testing.T) {
+	for _, m := range []Model{{ID: "claude-opus-5.6"}, {ID: "claude-sonnet-5.6"}, {ID: "gemini-helium"}} {
+		want := Messages
+		if m.ID == "gemini-helium" {
+			want = Chat
+			m.Capabilities.Supports.Reasoning = json.RawMessage(`["low","medium","high","xhigh"]`)
+		}
+		r, ok := NewCatalog([]Model{m}, time.Now()).Route(m.ID)
+		if !ok || r.Endpoint != want || r.Info.Thinking == nil || r.DefaultEffort != "medium" {
+			t.Fatalf("%s: %+v", m.ID, r)
+		}
+		if want == Chat && (!slices.Contains(r.Info.Thinking.Levels, "xhigh") || r.DefaultToolChoice != "validated") {
+			t.Errorf("lost helium capabilities: %+v", r)
+		}
+		m.Endpoints = []string{Responses}
+		if alt, ok := NewCatalog([]Model{m}, time.Now()).Route(m.ID); !ok || alt.Endpoint != Responses || len(alt.AnthropicBetas) != 0 || alt.DefaultToolChoice != "" {
+			t.Errorf("profile escaped account: %+v", alt)
+		}
+	}
+}

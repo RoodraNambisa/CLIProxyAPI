@@ -734,7 +734,7 @@ func TestResolveDevinChatModelUID_AutoEffort(t *testing.T) {
 		{"swe-2-lightning", "swe-2-medium-lightning"},
 		{"glm-5-3", "glm-5-3-low"},
 		{"deepseek-v4-flash", "deepseek-v4-flash-high"},
-		{"glm-5-2-1m", "glm-5-2-max-1m"},
+		{"glm-5-2-1m", "glm-5-2-1m"},
 		{"MODEL_GPT_5_2", "MODEL_GPT_5_2_MEDIUM"},
 		{"kimi-k2-6", "kimi-k2-6"},
 	} {
@@ -762,6 +762,19 @@ func TestResolveDevinChatModelUID_AllCatalogModels(t *testing.T) {
 			resolved := ResolveDevinChatModelUID("devin/"+baseID, eff, 0)
 			if resolved == "" {
 				t.Errorf("model %q with effort %q resolved to empty string", baseID, eff)
+			}
+			// The 4.6 family advertises none/high, with no suffix for
+			// disabled thinking and a thinking marker before a context suffix.
+			switch baseID {
+			case "claude-sonnet-4-6", "claude-opus-4-6", "claude-sonnet-4-6-1m", "claude-opus-4-6-1m":
+				want := baseID
+				if eff != "" && eff != "none" {
+					want = strings.Replace(baseID, "-4-6", "-4-6-thinking", 1)
+				}
+				if resolved != want {
+					t.Errorf("%s(%s) = %q, want %q", baseID, eff, resolved, want)
+				}
+				continue
 			}
 			// If model defines thinking levels, resolved UID must have an effort suffix
 			if m.Thinking != nil && len(m.Thinking.Levels) > 0 {

@@ -169,6 +169,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	body = helps.NormalizeClaudeModelOptions(baseModel, body)
 	body = helps.ApplyPayloadConfigWithRoot(e.cfg, baseModel, to.String(), "", body, originalTranslated, requestedModel, opts.SourceFormat.String())
 	body = ensureModelMaxTokens(auth, body, baseModel)
 
@@ -362,6 +363,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	body = helps.NormalizeClaudeModelOptions(baseModel, body)
 	body = helps.ApplyPayloadConfigWithRoot(e.cfg, baseModel, to.String(), "", body, originalTranslated, requestedModel, opts.SourceFormat.String())
 	body = ensureModelMaxTokens(auth, body, baseModel)
 

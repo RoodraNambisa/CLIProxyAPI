@@ -1,17 +1,17 @@
 {
-  "revision": "0a760880906af57cf0d775aa9249240f79086388",
+  "revision": "2261ebd4ecc24848fea201af67a76f152286f3c1",
   "files": {
     "codex_client_models.json": {
       "source_sha256": "cafec667741eeecc5e50c14e374e74f150eccc6012aa0087de2b82337845ce12",
       "bundled_sha256": "cafec667741eeecc5e50c14e374e74f150eccc6012aa0087de2b82337845ce12"
     },
     "devin_models.json": {
-      "source_sha256": "ac7f27077efeff7feaa5bbd2656766e15f0611f67deb3126263e09663d1ef436",
-      "bundled_sha256": "ac7f27077efeff7feaa5bbd2656766e15f0611f67deb3126263e09663d1ef436"
+      "source_sha256": "fa38b8b592e46c5d5ee5a11eab17d5c68227f18bca10e9f225009109cdda0a4d",
+      "bundled_sha256": "fa38b8b592e46c5d5ee5a11eab17d5c68227f18bca10e9f225009109cdda0a4d"
     },
     "models.json": {
-      "source_sha256": "6592221db1813633987c580d3935f3b7d3665a55acfab090e240358b2568cc4d",
-      "bundled_sha256": "8b3f0a7e23bd36e79f784d79e51dfe6aaf0712dde7ca4f832bd64a0aeeab9c4b"
+      "source_sha256": "7600bd8c3c3d9051621460a3f5f0b7e981e4eaeb51a3a1a585930f89c93ed8a2",
+      "bundled_sha256": "ac0ca7d2bf01171d25db2b8a4e6d7a7d0b21f3e00952f302cf5a886b0c610945"
     }
   }
 }

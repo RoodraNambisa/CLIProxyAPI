@@ -7,13 +7,13 @@ import (
 )
 
 func TestDefaultUsageModelPrices(t *testing.T) {
-	if UsageModelPricesAsOf != "2026-12-15" {
-		t.Errorf("UsageModelPricesAsOf = %q, want 2026-12-15", UsageModelPricesAsOf)
+	if UsageModelPricesAsOf != "2026-12-28" {
+		t.Errorf("UsageModelPricesAsOf = %q, want 2026-12-28", UsageModelPricesAsOf)
 	}
 
 	prices := DefaultUsageModelPrices()
-	if len(prices) != 78 {
-		t.Errorf("got %d model prices for %s, want 78", len(prices), UsageModelPricesAsOf)
+	if len(prices) != 80 {
+		t.Errorf("got %d model prices for %s, want 80", len(prices), UsageModelPricesAsOf)
 	}
 	for id, p := range prices {
 		if id == "" || id != strings.ToLower(strings.TrimSpace(id)) {
@@ -39,6 +39,8 @@ func TestDefaultUsageModelPrices(t *testing.T) {
 		{"gpt-5.3-codex", 1.75, 14, 0.175},
 		{"gpt-5-nano", 0.05, 0.40, 0.005},
 		{"claude-fable-5-2", 8, 40, 0.20},
+		{"claude-opus-5-6", 4, 20, 0.2},
+		{"claude-sonnet-5-6", 2, 10, 0.1},
 		{"claude-opus-5-5", 4, 20, 0.20},
 		{"claude-sonnet-5-5", 2, 10, 0.10},
 		{"claude-haiku-5-5", 0.10, 0.50, 0.01},
