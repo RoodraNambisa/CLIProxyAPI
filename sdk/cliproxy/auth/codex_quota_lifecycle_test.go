@@ -136,3 +136,35 @@ func TestCodexQuotaObservationConcurrentReadersKeepLatestSnapshot(t *testing.T) 
 		t.Fatal("concurrent publication lost the latest snapshot or shared a reader map")
 	}
 }
+
+func TestCodexQuotaObservationAcrossDisableEnable(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	current, err := m.Register(t.Context(), &Auth{Provider: "codex", ID: "toggle", Attributes: map[string]string{SourceHashAttributeKey: "same-source"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := current.RuntimeInstanceID()
+	now := time.Now()
+	if !m.recordCodexQuotaObservation(current.ID, instance, "websocket", http.Header{"X-Codex-Primary-Used-Percent": {"47"}}, now) {
+		t.Fatal("observation rejected")
+	}
+	for _, disabled := range []bool{true, false} {
+		next := current.Clone()
+		next.Disabled = disabled
+		next.Status = StatusActive
+		if disabled {
+			next.Status = StatusDisabled
+		}
+		// A management edit can start before a competing observation arrived.
+		next.codexQuotaObservation = nil
+		changed, installed, updateErr := m.UpdateIfCurrent(WithSkipStateCarryForward(t.Context()), current, next)
+		if updateErr != nil || !installed || changed.Disabled != disabled {
+			t.Fatalf("toggle failed: %v", updateErr)
+		}
+		q := changed.CodexQuotaSnapshot()
+		if q == nil || !q.ObservedAt.Equal(now) || q.Signals["X-Codex-Primary-Used-Percent"] != "47" || changed.Quota.Exceeded {
+			t.Fatal("toggle lost passive evidence or polluted cooldown")
+		}
+		current = changed
+	}
+}

@@ -18,6 +18,7 @@ func TestResponsesChoicesFinishIndependently(t *testing.T) {
 		`{"index":0,"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"first","arguments":""}}]},"finish_reason":"length"}`,
 		`{"index":1,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"2}"}}]},"finish_reason":"stop"}`,
 		`{"index":0,"delta":{"content":"late"},"finish_reason":"stop"}`,
+		`{"index":1,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"late"}}]}}`,
 	}
 	var state any
 	done := make(map[string]gjson.Result)
@@ -26,6 +27,9 @@ func TestResponsesChoicesFinishIndependently(t *testing.T) {
 		raw := []byte(`data: {"id":"choices","object":"chat.completion.chunk","choices":[` + choice + `]}`)
 		for _, chunk := range ConvertOpenAIChatCompletionsResponseToOpenAIResponses(t.Context(), "", nil, nil, raw, &state) {
 			kind, event := parseOpenAIResponsesSSEEvent(t, chunk)
+			if i >= 6 && strings.HasSuffix(kind, ".delta") {
+				t.Fatal("accepted a late delta after the choice ended")
+			}
 			if kind == "response.output_item.done" {
 				id := event.Get("item.id").String()
 				if i == 4 && id == "fc_b" {
