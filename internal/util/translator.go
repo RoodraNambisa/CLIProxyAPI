@@ -276,7 +276,7 @@ func MapToolName(toolNameMap map[string]string, name string) string {
 	return name
 }
 
-// SanitizedToolNameMap builds a sanitized-name → original-name map from Claude request tools.
+// SanitizedToolNameMap builds a sanitized-name → original-name map from Claude or OpenAI tools.
 // It is used to restore exact tool names for clients (e.g. Claude Code) after the proxy
 // sanitizes tool names for Gemini/Vertex API compatibility via SanitizeFunctionName.
 // Only entries where sanitization actually changes the name are included.
@@ -292,7 +292,10 @@ func SanitizedToolNameMap(rawJSON []byte) map[string]string {
 
 	out := make(map[string]string)
 	tools.ForEach(func(_, tool gjson.Result) bool {
-		name := strings.TrimSpace(tool.Get("name").String())
+		name := strings.TrimSpace(tool.Get("name").Str)
+		if name == "" && tool.Get("type").Str == "function" {
+			name = strings.TrimSpace(tool.Get("function.name").Str)
+		}
 		if name == "" {
 			return true
 		}
@@ -301,7 +304,7 @@ func SanitizedToolNameMap(rawJSON []byte) map[string]string {
 			return true
 		}
 		if _, exists := out[sanitized]; !exists {
-			out[sanitized] = name
+			out[sanitized] = strings.Clone(name)
 		} else {
 			log.Warnf("sanitized tool name collision: %q and %q both map to %q, keeping first", out[sanitized], name, sanitized)
 		}

@@ -42,12 +42,14 @@ type geminiToResponsesState struct {
 	ReasoningClosed bool
 
 	// function call aggregation (keyed by output_index)
-	NextIndex      int
-	FuncArgsBuf    map[int]*strings.Builder
-	FuncNames      map[int]string
-	FuncCallIDs    map[int]string
-	FuncDone       map[int]bool
-	ToolIdentities map[string]geminiResponsesToolIdentity
+	NextIndex       int
+	FuncArgsBuf     map[int]*strings.Builder
+	FuncNames       map[int]string
+	FuncCallIDs     map[int]string
+	FuncDone        map[int]bool
+	callMetadata    map[int]string
+	afterServerTool bool
+	ToolIdentities  map[string]geminiResponsesToolIdentity
 }
 
 // responseIDCounter provides a process-wide unique counter for synthesized response identifiers.
@@ -238,6 +240,9 @@ func (st *geminiToResponsesState) appendParts(out [][]byte, parts gjson.Result) 
 		if st.images != nil && (part.Get("inlineData").Exists() || part.Get("inline_data").Exists()) {
 			return true
 		}
+		if st.ignoreServerTool(part) {
+			return true
+		}
 		if part.Get("thought").Bool() {
 			out = st.appendReasoning(out, part)
 			return true
@@ -246,12 +251,8 @@ func (st *geminiToResponsesState) appendParts(out [][]byte, parts gjson.Result) 
 			out = st.appendText(out, text)
 			return true
 		}
-		fc := part.Get("functionCall")
-		if !fc.Exists() {
-			fc = part.Get("function_call")
-		}
-		if fc.Exists() {
-			out = st.appendCall(out, fc)
+		if fc := functionPart(part); fc.IsObject() {
+			out = st.appendCall(out, fc, geminicommon.PartSignature(part))
 			return st.VertexStreamError() == nil
 		}
 		return true
@@ -263,11 +264,8 @@ func (st *geminiToResponsesState) appendReasoning(out [][]byte, part gjson.Resul
 	if st.ReasoningClosed {
 		return out
 	}
-	for _, key := range [...]string{"thoughtSignature", "thought_signature"} {
-		if signature := part.Get(key).String(); signature != "" && signature != geminiResponsesThoughtSignature {
-			st.ReasoningEnc = signature
-			break
-		}
+	if value := geminicommon.PartSignature(part); value != "" {
+		st.ReasoningEnc = strings.Clone(value)
 	}
 	if !st.ReasoningOpened {
 		st.ReasoningOpened = true
@@ -392,13 +390,13 @@ func (st *geminiToResponsesState) initTools(original, translated []byte) {
 	}
 }
 
-func (st *geminiToResponsesState) appendCall(out [][]byte, fc gjson.Result) [][]byte {
+func (st *geminiToResponsesState) appendCall(out [][]byte, fc gjson.Result, metadata string) [][]byte {
 	// Message done events must precede the next output_item.added.
 	out = st.finalizeReasoning(out)
 	out = st.finalizeMessage(out)
 
 	if translatorcommon.IsVertexStreamingFunctionCall(fc) || st.vertex != nil && len(st.vertex.active) > 0 && !fc.Get("args").Exists() {
-		return append(out, st.vertexArguments(fc, st.nextSequence)...)
+		return append(out, st.vertexArguments(fc, metadata, st.nextSequence)...)
 	}
 	name := fc.Get("name").String()
 	idx := st.NextIndex
@@ -410,6 +408,7 @@ func (st *geminiToResponsesState) appendCall(out [][]byte, fc gjson.Result) [][]
 		st.FuncCallIDs[idx] = fmt.Sprintf("call_%d_%d", time.Now().UnixNano(), atomic.AddUint64(&funcCallIDCounter, 1))
 	}
 	st.FuncNames[idx] = name
+	st.rememberCallMetadata(idx, metadata)
 
 	argsJSON := "{}"
 	if args := fc.Get("args"); args.Exists() {
@@ -422,7 +421,7 @@ func (st *geminiToResponsesState) appendCall(out [][]byte, fc gjson.Result) [][]
 	item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0}`)
 	item, _ = sjson.SetBytes(item, "sequence_number", st.nextSequence())
 	item, _ = sjson.SetBytes(item, "output_index", idx)
-	item, _ = sjson.SetRawBytes(item, "item", buildGeminiResponsesToolItem(st.ToolIdentities, name, st.FuncCallIDs[idx], "", "in_progress"))
+	item, _ = sjson.SetRawBytes(item, "item", buildGeminiResponsesToolItem(st.ToolIdentities, name, st.FuncCallIDs[idx], "", "in_progress", ""))
 	out = append(out, emitEvent("response.output_item.added", item))
 
 	return st.appendCallArguments(out, idx, argsJSON, true)
@@ -456,7 +455,7 @@ func (st *geminiToResponsesState) appendCallArguments(out [][]byte, idx int, arg
 	itemDone := []byte(`{"type":"response.output_item.done","sequence_number":0,"output_index":0}`)
 	itemDone, _ = sjson.SetBytes(itemDone, "sequence_number", st.nextSequence())
 	itemDone, _ = sjson.SetBytes(itemDone, "output_index", idx)
-	itemDone, _ = sjson.SetRawBytes(itemDone, "item", buildGeminiResponsesToolItem(st.ToolIdentities, name, st.FuncCallIDs[idx], argsJSON, "completed"))
+	itemDone, _ = sjson.SetRawBytes(itemDone, "item", buildGeminiResponsesToolItem(st.ToolIdentities, name, st.FuncCallIDs[idx], argsJSON, "completed", st.callMetadata[idx]))
 	out = append(out, emitEvent("response.output_item.done", itemDone))
 
 	st.FuncDone[idx] = true

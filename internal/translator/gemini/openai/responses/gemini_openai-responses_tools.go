@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	geminicommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/common"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -74,7 +75,7 @@ func geminiResponsesToolArguments(identities map[string]geminiResponsesToolIdent
 	return "response.custom_tool_call_input", "input", arguments
 }
 
-func buildGeminiResponsesToolItem(identities map[string]geminiResponsesToolIdentity, name, callID, arguments, status string) []byte {
+func buildGeminiResponsesToolItem(identities map[string]geminiResponsesToolIdentity, name, callID, arguments, status, metadata string) []byte {
 	kind := "function_call"
 	if geminiResponsesToolIsCustom(identities, name) {
 		kind = "custom_tool_call"
@@ -86,5 +87,39 @@ func buildGeminiResponsesToolItem(identities map[string]geminiResponsesToolIdent
 	item, _ = sjson.SetBytes(item, "status", status)
 	item, _ = sjson.SetBytes(item, "call_id", callID)
 	item, _ = sjson.SetBytes(item, field, value)
-	return restoreGeminiResponsesToolIdentity(item, "", name, identities)
+	return geminicommon.AttachCallMetadata(restoreGeminiResponsesToolIdentity(item, "", name, identities), metadata)
+}
+
+func functionPart(part gjson.Result) gjson.Result {
+	fc := part.Get("functionCall")
+	if !fc.IsObject() {
+		fc = part.Get("function_call")
+	}
+	return fc
+}
+
+// Some providers split server-tool metadata into a following, otherwise
+// empty part. Keep that boundary across chunks, never across requests.
+func (st *geminiToResponsesState) ignoreServerTool(part gjson.Result) bool {
+	if geminicommon.ServerToolPart(part) {
+		st.afterServerTool = true
+		return true
+	}
+	if st.afterServerTool {
+		if part.Get("text").Str == "" && !functionPart(part).IsObject() && geminicommon.PartSignature(part) != "" {
+			return true
+		}
+		st.afterServerTool = false
+	}
+	return false
+}
+
+func (st *geminiToResponsesState) rememberCallMetadata(index int, value string) {
+	if value == "" || st.callMetadata[index] != "" {
+		return
+	}
+	if st.callMetadata == nil {
+		st.callMetadata = make(map[int]string)
+	}
+	st.callMetadata[index] = strings.Clone(value)
 }

@@ -15,8 +15,9 @@ func TestVertexInterleavedCalls(t *testing.T) {
 		`{"id":"a","partialArgs":[{"jsonPath":"$.value","boolValue":false}]}`,
 	}
 	var count int
-	for _, call := range calls {
-		frame := fmt.Sprintf(`{"candidates":[{"content":{"parts":[{"functionCall":%s}]}}]}`, call)
+	for i, call := range calls {
+		metadata := []string{`,"thoughtSignature":"first"`, "", `,"thought_signature":"second"`, ""}[i]
+		frame := fmt.Sprintf(`{"candidates":[{"content":{"parts":[{"toolResponse":{"name":"server"},"thoughtSignature":"server-only"},{"functionCall":%s%s}]}}]}`, call, metadata)
 		events := ConvertGeminiResponseToOpenAIResponses(t.Context(), "gemini", nil, nil, []byte(frame), &param)
 		for _, event := range events {
 			name, data := parseSSEEvent(t, event)
@@ -36,6 +37,9 @@ func TestVertexInterleavedCalls(t *testing.T) {
 		t.Fatalf("duplicate finalization: %d", len(events))
 	}
 	_, result := parseSSEEvent(t, events[0])
+	if result.Get("response.output.0.extra_content.google.thought_signature").Str != "first" || result.Get("response.output.1.extra_content.google.thought_signature").Str != "second" {
+		t.Fatal("interleaved calls lost their metadata")
+	}
 	if result.Get("response.output.0.arguments").String() != completed[1] || result.Get("response.output.1.arguments").String() != completed[0] {
 		t.Fatal("final order changed")
 	}

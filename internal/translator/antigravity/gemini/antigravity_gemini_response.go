@@ -35,31 +35,23 @@ func ConvertAntigravityResponseToGemini(ctx context.Context, _ string, originalR
 		rawJSON = bytes.TrimSpace(rawJSON[5:])
 	}
 
-	if alt, ok := ctx.Value("alt").(string); ok {
-		var chunk []byte
-		if alt == "" {
-			responseResult := gjson.GetBytes(rawJSON, "response")
-			if responseResult.Exists() {
-				chunk = []byte(responseResult.Raw)
-				chunk = restoreUsageMetadata(chunk)
-			}
-		} else {
-			chunkTemplate := []byte("[]")
-			responseResult := gjson.ParseBytes(chunk)
-			if responseResult.IsArray() {
-				responseResultItems := responseResult.Array()
-				for i := 0; i < len(responseResultItems); i++ {
-					responseResultItem := responseResultItems[i]
-					if responseResultItem.Get("response").Exists() {
-						chunkTemplate, _ = sjson.SetRawBytes(chunkTemplate, "-1", []byte(responseResultItem.Get("response").Raw))
-					}
-				}
-			}
-			chunk = chunkTemplate
+	alt, _ := ctx.Value("alt").(string)
+	if alt == "" || alt == "sse" {
+		if response := gjson.GetBytes(rawJSON, "response"); response.IsObject() {
+			return [][]byte{restoreUsageMetadata([]byte(response.Raw))}
 		}
-		return [][]byte{chunk}
+		return nil
 	}
-	return [][]byte{}
+	// The alternate response is an array of upstream envelopes.
+	root := gjson.ParseBytes(rawJSON)
+	var items [][]byte
+	root.ForEach(func(_, entry gjson.Result) bool {
+		if response := entry.Get("response"); response.IsObject() {
+			items = append(items, restoreUsageMetadata([]byte(response.Raw)))
+		}
+		return true
+	})
+	return [][]byte{translatorcommon.JoinRawArray(items)}
 }
 
 // ConvertAntigravityResponseToGeminiNonStream converts a non-streaming Antigravity request to a non-streaming Gemini response.

@@ -291,7 +291,11 @@ func antigravityAssistantTurn(m, content gjson.Result) ([]byte, []string) {
 		} else {
 			node, _ = sjson.SetBytes(node, "parts."+itoa(p)+".functionCall.args.params", []byte(fargs))
 		}
-		node, _ = sjson.SetBytes(node, "parts."+itoa(p)+".thoughtSignature", antigravityFunctionThoughtSignature)
+		if value := common.CallSignature(tc); value != "" {
+			node, _ = sjson.SetBytes(node, "parts."+itoa(p)+".thoughtSignature", value)
+		} else if !tc.Get("extra_content.google.thought_signature").Exists() {
+			node, _ = sjson.SetBytes(node, "parts."+itoa(p)+".thoughtSignature", antigravityFunctionThoughtSignature)
+		}
 		p++
 		if fid != "" {
 			fIDs = append(fIDs, fid)

@@ -191,3 +191,34 @@ func TestBackfillEmptyFunctionResponseNames_MultipleGroups(t *testing.T) {
 		t.Errorf("Expected second group name 'Grep', got '%s'", name1)
 	}
 }
+
+func TestGeminiNativeHistoryAndDeclarationSpelling(t *testing.T) {
+	raw := []byte(`{
+	"tools":[{"functionDeclarations":[{"name":"one","parameters":{"type":"OBJECT","properties":{"type":{"type":"STRING","maxLength":"8"}},"default":{"type":"INTEGER"}}}]},
+	{"function_declarations":[{"name":"two","parameters":{"type":"ARRAY","items":{"type":"INTEGER"}}},{"name":"three","parameters":{"type":"OBJECT"},"parameters_json_schema":{"$ref":"#/$defs/a"}}]}],
+	"contents":[{"role":"model","parts":[{"functionCall":{"id":"a","name":"one"},"thoughtSignature":"provider-data"},{"functionCall":{"id":"b","name":"two"}}]},
+	{"role":"user","parts":[{"functionResponse":{"id":"b"}},{"functionResponse":{"id":"a"}},{"functionResponse":{"id":"missing"}}]}]}`)
+	got := gjson.ParseBytes(ConvertGeminiRequestToGemini("gemini", raw, false))
+	for path, want := range map[string]string{
+		"tools.0.functionDeclarations.0.parametersJsonSchema.type":                 "object",
+		"tools.0.functionDeclarations.0.parametersJsonSchema.properties.type.type": "string",
+		"tools.0.functionDeclarations.0.parametersJsonSchema.default.type":         "INTEGER",
+		"tools.1.function_declarations.0.parameters_json_schema.items.type":        "integer",
+		"tools.1.function_declarations.1.parameters_json_schema.$ref":              "#/$defs/a",
+		"contents.0.parts.0.thoughtSignature":                                      "provider-data",
+		"contents.1.parts.0.functionResponse.name":                                 "two",
+		"contents.1.parts.1.functionResponse.name":                                 "one",
+	} {
+		if got.Get(path).Str != want {
+			t.Errorf("unexpected %s: %s", path, got.Get(path))
+		}
+	}
+	for _, key := range []string{"tools.0.functionDeclarations.0.parameters", "tools.1.function_declarations.1.parameters", "contents.0.parts.1.thoughtSignature", "contents.1.parts.2.functionResponse.name"} {
+		if got.Get(key).Exists() {
+			t.Errorf("unexpected field %s", key)
+		}
+	}
+	if got.Get("tools.0.functionDeclarations.0.parametersJsonSchema.properties.type.maxLength").Type != gjson.Number {
+		t.Error("numeric constraint was not normalized")
+	}
+}

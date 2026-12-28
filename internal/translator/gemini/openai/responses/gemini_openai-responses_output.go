@@ -77,7 +77,7 @@ func (st *geminiToResponsesState) completedItem(idx int) []byte {
 		return completedMessage(st.CurrentMsgID, st.TextBuf.String())
 	}
 	if callID := st.FuncCallIDs[idx]; callID != "" {
-		return buildGeminiResponsesToolItem(st.ToolIdentities, st.FuncNames[idx], callID, st.callArguments(idx), "completed")
+		return buildGeminiResponsesToolItem(st.ToolIdentities, st.FuncNames[idx], callID, st.callArguments(idx), "completed", st.callMetadata[idx])
 	}
 	return nil
 }
@@ -201,13 +201,17 @@ func ConvertGeminiResponseToOpenAIResponsesNonStream(_ context.Context, modelNam
 	}
 
 	if parts := root.Get("candidates.0.content.parts"); parts.Exists() && parts.IsArray() {
+		var boundary geminiToResponsesState
 		parts.ForEach(func(_, p gjson.Result) bool {
+			if boundary.ignoreServerTool(p) {
+				return true
+			}
 			if p.Get("thought").Bool() {
 				if t := p.Get("text"); t.Exists() {
 					reasoningText.WriteString(t.String())
 				}
-				if sig := p.Get("thoughtSignature"); sig.Exists() && sig.String() != "" {
-					reasoningEncrypted = sig.String()
+				if sig := geminicommon.PartSignature(p); sig != "" {
+					reasoningEncrypted = sig
 				}
 				return true
 			}
@@ -216,7 +220,7 @@ func ConvertGeminiResponseToOpenAIResponsesNonStream(_ context.Context, modelNam
 				haveMessage = true
 				return true
 			}
-			if fc := p.Get("functionCall"); fc.Exists() {
+			if fc := functionPart(p); fc.IsObject() {
 				name := fc.Get("name").String()
 				args := fc.Get("args")
 				callID := fmt.Sprintf("call_%x_%d", time.Now().UnixNano(), atomic.AddUint64(&funcCallIDCounter, 1))
@@ -224,7 +228,7 @@ func ConvertGeminiResponseToOpenAIResponsesNonStream(_ context.Context, modelNam
 				if args.Exists() {
 					argsStr = args.Raw
 				}
-				itemJSON := buildGeminiResponsesToolItem(toolIdentities, name, callID, argsStr, "completed")
+				itemJSON := buildGeminiResponsesToolItem(toolIdentities, name, callID, argsStr, "completed", geminicommon.PartSignature(p))
 				appendOutput(itemJSON)
 				return true
 			}

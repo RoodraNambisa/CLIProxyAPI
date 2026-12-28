@@ -14,6 +14,7 @@ import (
 	"time"
 
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	geminicommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/common"
 	geministream "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/stream"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	log "github.com/sirupsen/logrus"
@@ -61,9 +62,6 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, _ string, originalRequestR
 	p := (*param).(*convertGeminiResponseToOpenAIChatParams)
 	if p.FunctionIndex == nil {
 		p.FunctionIndex = make(map[int]int)
-	}
-	if p.SanitizedNameMap == nil {
-		p.SanitizedNameMap = util.SanitizedToolNameMap(originalRequestRawJSON)
 	}
 
 	if bytes.HasPrefix(rawJSON, []byte("data:")) {
@@ -164,7 +162,13 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, _ string, originalRequestR
 				for i := 0; i < len(partResults); i++ {
 					partResult := partResults[i]
 					partTextResult := partResult.Get("text")
+					if geminicommon.ServerToolPart(partResult) {
+						continue
+					}
 					functionCallResult := partResult.Get("functionCall")
+					if !functionCallResult.IsObject() {
+						functionCallResult = partResult.Get("function_call")
+					}
 					inlineDataResult := partResult.Get("inlineData")
 					if !inlineDataResult.Exists() {
 						inlineDataResult = partResult.Get("inline_data")
@@ -191,7 +195,7 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, _ string, originalRequestR
 							template, _ = sjson.SetBytes(template, "choices.0.delta.content", text)
 						}
 						template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
-					} else if functionCallResult.Exists() {
+					} else if functionCallResult.IsObject() {
 						// Handle function call content.
 						hasFunctionCall = true
 						toolCallsResult := gjson.GetBytes(template, "choices.0.delta.tool_calls")
@@ -215,7 +219,7 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, _ string, originalRequestR
 							functionCallTemplate, _ = sjson.SetBytes(functionCallTemplate, "function.arguments", fcArgsResult.Raw)
 						}
 						template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
-						template, _ = sjson.SetRawBytes(template, "choices.0.delta.tool_calls.-1", functionCallTemplate)
+						template, _ = sjson.SetRawBytes(template, "choices.0.delta.tool_calls.-1", geminicommon.AttachCallMetadata(functionCallTemplate, geminicommon.PartSignature(partResult)))
 					} else if inlineDataResult.Exists() {
 						data := inlineDataResult.Get("data").String()
 						if data == "" {
@@ -348,7 +352,13 @@ func ConvertGeminiResponseToOpenAINonStream(_ context.Context, _ string, origina
 				for i := 0; i < len(partsResults); i++ {
 					partResult := partsResults[i]
 					partTextResult := partResult.Get("text")
+					if geminicommon.ServerToolPart(partResult) {
+						continue
+					}
 					functionCallResult := partResult.Get("functionCall")
+					if !functionCallResult.IsObject() {
+						functionCallResult = partResult.Get("function_call")
+					}
 					inlineDataResult := partResult.Get("inlineData")
 					if !inlineDataResult.Exists() {
 						inlineDataResult = partResult.Get("inline_data")
@@ -364,7 +374,7 @@ func ConvertGeminiResponseToOpenAINonStream(_ context.Context, _ string, origina
 							choiceTemplate, _ = sjson.SetBytes(choiceTemplate, "message.content", oldVal+partTextResult.String())
 						}
 						choiceTemplate, _ = sjson.SetBytes(choiceTemplate, "message.role", "assistant")
-					} else if functionCallResult.Exists() {
+					} else if functionCallResult.IsObject() {
 						// Append function call content to the tool_calls array.
 						hasFunctionCall = true
 						toolCallsResult := gjson.GetBytes(choiceTemplate, "message.tool_calls")
@@ -379,7 +389,7 @@ func ConvertGeminiResponseToOpenAINonStream(_ context.Context, _ string, origina
 							functionCallItemTemplate, _ = sjson.SetBytes(functionCallItemTemplate, "function.arguments", fcArgsResult.Raw)
 						}
 						choiceTemplate, _ = sjson.SetBytes(choiceTemplate, "message.role", "assistant")
-						choiceTemplate, _ = sjson.SetRawBytes(choiceTemplate, "message.tool_calls.-1", functionCallItemTemplate)
+						choiceTemplate, _ = sjson.SetRawBytes(choiceTemplate, "message.tool_calls.-1", geminicommon.AttachCallMetadata(functionCallItemTemplate, geminicommon.PartSignature(partResult)))
 					} else if inlineDataResult.Exists() {
 						data := inlineDataResult.Get("data").String()
 						if data != "" {

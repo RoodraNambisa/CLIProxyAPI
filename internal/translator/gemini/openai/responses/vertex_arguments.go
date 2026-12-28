@@ -26,7 +26,7 @@ func (st *geminiToResponsesState) VertexStreamError() error {
 
 // Match explicit IDs first. Never guess between overlapping calls when an
 // anonymous continuation could update more than one argument tree.
-func (st *geminiToResponsesState) vertexArguments(fc gjson.Result, next func() int) [][]byte {
+func (st *geminiToResponsesState) vertexArguments(fc gjson.Result, metadata string, next func() int) [][]byte {
 	if st.vertex == nil {
 		st.vertex = &vertexCalls{}
 	}
@@ -64,6 +64,7 @@ func (st *geminiToResponsesState) vertexArguments(fc gjson.Result, next func() i
 		st.NextIndex++
 	}
 	call := calls.active[match]
+	st.rememberCallMetadata(call.Index, metadata)
 	if call.UpstreamID == "" {
 		call.UpstreamID = id
 	}
@@ -80,7 +81,11 @@ func (st *geminiToResponsesState) vertexArguments(fc gjson.Result, next func() i
 		return data
 	}
 	item := func(kind, status, arguments string) {
-		data, _ := sjson.SetRawBytes(event(kind), "item", buildGeminiResponsesToolItem(st.ToolIdentities, call.Name, call.ID, arguments, status))
+		meta := ""
+		if status == "completed" {
+			meta = st.callMetadata[call.Index]
+		}
+		data, _ := sjson.SetRawBytes(event(kind), "item", buildGeminiResponsesToolItem(st.ToolIdentities, call.Name, call.ID, arguments, status, meta))
 		events = append(events, emitEvent(kind, data))
 	}
 	if added {

@@ -93,3 +93,12 @@ func TestConvertAntigravityResponseToGeminiStream(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravityAlternateResponseArray(t *testing.T) {
+	ctx := context.WithValue(t.Context(), "alt", "json")
+	data := []byte(`[{"response":{"a":1}},{"response":{"cpaUsageMetadata":{"n":2}}}]`)
+	got := ConvertAntigravityResponseToGemini(ctx, "", nil, nil, data, nil)
+	if len(got) != 1 || string(got[0]) != `[{"a":1},{"usageMetadata":{"n":2}}]` {
+		t.Errorf("alternate output %q", got)
+	}
+}

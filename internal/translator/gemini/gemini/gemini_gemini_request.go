@@ -7,9 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/common"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
-	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -27,28 +26,7 @@ func ConvertGeminiRequestToGemini(_ string, inputRawJSON []byte, _ bool) []byte 
 		return common.AttachDefaultSafetySettings(rawJSON, "safetySettings")
 	}
 
-	toolsResult := gjson.GetBytes(rawJSON, "tools")
-	if toolsResult.Exists() && toolsResult.IsArray() {
-		toolResults := toolsResult.Array()
-		for i := 0; i < len(toolResults); i++ {
-			if gjson.GetBytes(rawJSON, fmt.Sprintf("tools.%d.functionDeclarations", i)).Exists() {
-				strJson, _ := util.RenameKey(string(rawJSON), fmt.Sprintf("tools.%d.functionDeclarations", i), fmt.Sprintf("tools.%d.function_declarations", i))
-				rawJSON = []byte(strJson)
-			}
-
-			functionDeclarationsResult := gjson.GetBytes(rawJSON, fmt.Sprintf("tools.%d.function_declarations", i))
-			if functionDeclarationsResult.Exists() && functionDeclarationsResult.IsArray() {
-				functionDeclarationsResults := functionDeclarationsResult.Array()
-				for j := 0; j < len(functionDeclarationsResults); j++ {
-					parametersResult := gjson.GetBytes(rawJSON, fmt.Sprintf("tools.%d.function_declarations.%d.parameters", i, j))
-					if parametersResult.Exists() {
-						strJson, _ := util.RenameKey(string(rawJSON), fmt.Sprintf("tools.%d.function_declarations.%d.parameters", i, j), fmt.Sprintf("tools.%d.function_declarations.%d.parametersJsonSchema", i, j))
-						rawJSON = []byte(strJson)
-					}
-				}
-			}
-		}
-	}
+	rawJSON = common.NormalizeDeclarations(rawJSON, "tools")
 
 	// Walk contents and fix roles
 	out := rawJSON
@@ -78,23 +56,13 @@ func ConvertGeminiRequestToGemini(_ string, inputRawJSON []byte, _ bool) []byte 
 		return true
 	})
 
-	gjson.GetBytes(out, "contents").ForEach(func(key, content gjson.Result) bool {
-		if content.Get("role").String() == "model" {
-			content.Get("parts").ForEach(func(partKey, part gjson.Result) bool {
-				if part.Get("functionCall").Exists() {
-					out, _ = sjson.SetBytes(out, fmt.Sprintf("contents.%d.parts.%d.thoughtSignature", key.Int(), partKey.Int()), "skip_thought_signature_validator")
-				} else if part.Get("thoughtSignature").Exists() {
-					out, _ = sjson.SetBytes(out, fmt.Sprintf("contents.%d.parts.%d.thoughtSignature", key.Int(), partKey.Int()), "skip_thought_signature_validator")
-				}
-				return true
-			})
+	// Preserve the original part, including its opaque provider metadata.
+	// Generating a synthetic value here corrupts valid Gemini/Vertex history.
+	if schema := gjson.GetBytes(out, "generationConfig.responseSchema"); schema.IsObject() {
+		if !gjson.GetBytes(out, "generationConfig.responseJsonSchema").Exists() {
+			out, _ = sjson.SetRawBytes(out, "generationConfig.responseJsonSchema", []byte(translatorcommon.NormalizeGeminiSchemaTypes(schema)))
 		}
-		return true
-	})
-
-	if gjson.GetBytes(rawJSON, "generationConfig.responseSchema").Exists() {
-		strJson, _ := util.RenameKey(string(out), "generationConfig.responseSchema", "generationConfig.responseJsonSchema")
-		out = []byte(strJson)
+		out, _ = sjson.DeleteBytes(out, "generationConfig.responseSchema")
 	}
 
 	// Backfill empty functionResponse.name from the preceding functionCall.name.
@@ -117,16 +85,32 @@ func backfillEmptyFunctionResponseNames(data []byte) []byte {
 
 	out := data
 	var pendingCallNames []string
+	var namesByID map[string]string
 
 	contents.ForEach(func(contentIdx, content gjson.Result) bool {
 		role := content.Get("role").String()
 
 		// Collect functionCall names from model turns
 		if role == "model" {
+			namesByID = nil
 			var names []string
 			content.Get("parts").ForEach(func(_, part gjson.Result) bool {
-				if part.Get("functionCall").Exists() {
-					names = append(names, part.Get("functionCall.name").String())
+				call := part.Get("functionCall")
+				if !call.IsObject() {
+					call = part.Get("function_call")
+				}
+				if call.IsObject() {
+					name := call.Get("name").Str
+					names = append(names, name)
+					if id := call.Get("id").Str; id != "" {
+						if namesByID == nil {
+							namesByID = make(map[string]string)
+						}
+						if _, duplicate := namesByID[id]; duplicate {
+							name = ""
+						}
+						namesByID[id] = name
+					}
 				}
 				return true
 			})
@@ -142,16 +126,21 @@ func backfillEmptyFunctionResponseNames(data []byte) []byte {
 		if len(pendingCallNames) > 0 {
 			ri := 0
 			content.Get("parts").ForEach(func(partIdx, part gjson.Result) bool {
-				if part.Get("functionResponse").Exists() {
-					name := part.Get("functionResponse.name").String()
-					if strings.TrimSpace(name) == "" {
-						if ri < len(pendingCallNames) {
-							out, _ = sjson.SetBytes(out,
-								fmt.Sprintf("contents.%d.parts.%d.functionResponse.name", contentIdx.Int(), partIdx.Int()),
-								pendingCallNames[ri])
-						} else {
-							log.Debugf("more function responses than calls at contents[%d], skipping name backfill", contentIdx.Int())
-						}
+				key := "functionResponse"
+				response := part.Get(key)
+				if !response.IsObject() {
+					key = "function_response"
+					response = part.Get(key)
+				}
+				if response.IsObject() {
+					var name string
+					if id := response.Get("id").Str; id != "" && namesByID != nil {
+						name = namesByID[id]
+					} else if ri < len(pendingCallNames) {
+						name = pendingCallNames[ri]
+					}
+					if name != "" && strings.TrimSpace(response.Get("name").Str) == "" {
+						out, _ = sjson.SetBytes(out, fmt.Sprintf("contents.%d.parts.%d.%s.name", contentIdx.Int(), partIdx.Int(), key), name)
 					}
 					ri++
 				}

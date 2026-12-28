@@ -100,6 +100,7 @@
 - `internal/thinking` 先解析模型后缀和请求字段，再转换为统一表示并校验，最后由各提供商应用。后缀的优先级高于请求体。Gemini 和 Antigravity 分别选择推理格式，复用[生成配置编辑器](../internal/thinking/provider/internal/generation/fields.go)处理别名与摘要显示。修改这条路径要保留未知字段和重试原文，并对照[直接与包装请求](../test/thinking_generation_test.go)。[Interactions](../internal/thinking/interaction_fields.go) 共用字段清单，保留协议转换和原生请求各自的摘要优先级。执行器及其单元测试在 `internal/runtime/executor`，支持代码在 `internal/runtime/executor/helps`。
 - Copilot、Codex 视频和 Devin 共享[请求 JSON 编辑器](../internal/jsondoc/doc.go)。每次尝试单独持有文档，原请求和 `Bytes()` 返回的切片按只读处理。拼接嵌套路径时对动态字段名逐段转义，保留重试输入。
 - Copilot 的自由格式工具使用[单字段输入解码器](../internal/runtime/executor/helps/copilot_fusion/applypatch/input.go)。每次工具调用保留自己的解码状态。分片和完整快照使用相同语法，只有完整字符能进入增量事件。是否允许截断、如何比对已发前缀由[响应转换器](../internal/runtime/executor/helps/copilot_grok_response.go)决定。
+- Gemini 和 Vertex 工具调用只沿用同一条调用中的原始元数据。Chat Completions 与 Responses 通过 `extra_content.google.thought_signature` 随调用往返，避免把服务端工具或相邻调用的信息写入客户端工具参数。分片参数按调用归属聚合。原生请求保留声明字段的大小写和签名，先按调用 ID 配对，缺少 ID 时才按顺序补齐名称。参见[工具元数据](../internal/translator/gemini/common/call_metadata.go)与[声明转换](../internal/translator/gemini/common/declarations.go)。
 - 修改 `internal/translator` 时先用最小合成样例说明协议差异，再验证受影响方向的请求、响应和流式事件。避免将提供商特有规则带入公共协议层。
 - 使用 `cmd/server` 启动服务前检查加载路径。测试使用隔离配置、凭证目录及数据目录。调试时可运行 `go run ./cmd/server`。服务的存储、热重载和独立管理界面分别由 `internal/store`、`internal/watcher` 和 `internal/tui` 负责。
 

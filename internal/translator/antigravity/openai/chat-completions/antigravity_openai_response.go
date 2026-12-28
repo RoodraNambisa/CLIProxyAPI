@@ -14,6 +14,7 @@ import (
 	"time"
 
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	geminicommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/common"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	log "github.com/sirupsen/logrus"
 
@@ -55,9 +56,6 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 			FunctionIndex:    0,
 			SanitizedNameMap: util.SanitizedToolNameMap(originalRequestRawJSON),
 		}
-	}
-	if (*param).(*convertCliResponseToOpenAIChatParams).SanitizedNameMap == nil {
-		(*param).(*convertCliResponseToOpenAIChatParams).SanitizedNameMap = util.SanitizedToolNameMap(originalRequestRawJSON)
 	}
 
 	if bytes.Equal(rawJSON, []byte("[DONE]")) {
@@ -123,7 +121,13 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 		for i := 0; i < len(partResults); i++ {
 			partResult := partResults[i]
 			partTextResult := partResult.Get("text")
+			if geminicommon.ServerToolPart(partResult) {
+				continue
+			}
 			functionCallResult := partResult.Get("functionCall")
+			if !functionCallResult.IsObject() {
+				functionCallResult = partResult.Get("function_call")
+			}
 			thoughtSignatureResult := partResult.Get("thoughtSignature")
 			if !thoughtSignatureResult.Exists() {
 				thoughtSignatureResult = partResult.Get("thought_signature")
@@ -151,7 +155,7 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 					template, _ = sjson.SetBytes(template, "choices.0.delta.content", textContent)
 				}
 				template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
-			} else if functionCallResult.Exists() {
+			} else if functionCallResult.IsObject() {
 				// Handle function call content.
 				(*param).(*convertCliResponseToOpenAIChatParams).SawToolCall = true // Persist across chunks
 				toolCallsResult := gjson.GetBytes(template, "choices.0.delta.tool_calls")
@@ -172,7 +176,7 @@ func ConvertAntigravityResponseToOpenAI(_ context.Context, _ string, originalReq
 					functionCallTemplate, _ = sjson.SetBytes(functionCallTemplate, "function.arguments", fcArgsResult.Raw)
 				}
 				template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
-				template, _ = sjson.SetRawBytes(template, "choices.0.delta.tool_calls.-1", functionCallTemplate)
+				template, _ = sjson.SetRawBytes(template, "choices.0.delta.tool_calls.-1", geminicommon.AttachCallMetadata(functionCallTemplate, geminicommon.PartSignature(partResult)))
 			} else if inlineDataResult.Exists() {
 				data := inlineDataResult.Get("data").String()
 				if data == "" {

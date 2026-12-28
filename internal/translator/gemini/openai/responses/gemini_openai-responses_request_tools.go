@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	geminicommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/common"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -96,7 +97,11 @@ func indexResponsesCallNames(items []gjson.Result) map[string]string {
 func appendResponsesCall(out []byte, item gjson.Result, kind string) []byte {
 	call := []byte(`{"functionCall":{"name":"","args":{}}}`)
 	call, _ = sjson.SetBytes(call, "functionCall.name", responsesCallName(item))
-	call, _ = sjson.SetBytes(call, "thoughtSignature", geminiResponsesThoughtSignature)
+	if value := geminicommon.CallSignature(item); value != "" {
+		call, _ = sjson.SetBytes(call, "thoughtSignature", value)
+	} else if !item.Get("extra_content.google.thought_signature").Exists() {
+		call, _ = sjson.SetBytes(call, "thoughtSignature", geminiResponsesThoughtSignature)
+	}
 	call, _ = sjson.SetBytes(call, "functionCall.id", item.Get("call_id").String())
 	if kind == "custom_tool_call" {
 		call, _ = sjson.SetBytes(call, "functionCall.args.input", item.Get("input").String())

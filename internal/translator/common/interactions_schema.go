@@ -183,6 +183,12 @@ func escapeInteractionsSchemaKey(key string) string {
 // NormalizeInteractionsSchema converts Protobuf types and string-valued
 // integer constraints only in schema positions. Examples and defaults are data.
 func NormalizeInteractionsSchema(schema gjson.Result) string {
+	return StripInteractionsSchemaRefs(NormalizeGeminiSchemaTypes(schema))
+}
+
+// NormalizeGeminiSchemaTypes keeps JSON Schema references and literal data.
+// Endpoints which forbid references apply their own separate policy.
+func NormalizeGeminiSchemaTypes(schema gjson.Result) string {
 	raw := schema.Raw
 	walkJSONSchemaFields(schema, "", func(key string, val gjson.Result, path string) {
 		switch key {
@@ -213,5 +219,5 @@ func NormalizeInteractionsSchema(schema gjson.Result) string {
 			}
 		}
 	})
-	return StripInteractionsSchemaRefs(raw)
+	return raw
 }
