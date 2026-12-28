@@ -155,8 +155,12 @@ func TestServerCodexLiveUnsupportedCapabilitiesStayExplicit(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer test-key")
 		w := httptest.NewRecorder()
 		s.engine.ServeHTTP(w, r)
-		if w.Code != 501 {
-			t.Fatal("translation WebSocket entry was advertised as supported")
+		want := http.StatusServiceUnavailable
+		if enabled {
+			want = http.StatusUpgradeRequired
+		}
+		if w.Code != want {
+			t.Fatalf("translation websocket got %d, want %d", w.Code, want)
 		}
 	}
 }

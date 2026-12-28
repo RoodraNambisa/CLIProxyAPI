@@ -27,9 +27,10 @@ func usesLiveVideo(answer []byte) bool {
 // sample is bounded. Reads, including a final read with data and EOF, pass
 // through unchanged.
 type usageFrame struct {
-	source io.Reader
-	data   []byte
-	skip   bool
+	source   io.Reader
+	data     []byte
+	skip     bool
+	oversize bool
 }
 
 func (f *usageFrame) Read(p []byte) (int, error) {
@@ -55,7 +56,12 @@ func (f *usageFrame) Write(p []byte) (int, error) {
 	if f.skip {
 		return len(p), nil
 	}
-	if len(p) > mediaDataMessageMaxSize-len(f.data) || (len(f.data) == 0 && skipUsagePrefix(p)) {
+	if len(f.data) == 0 && skipUsagePrefix(p) {
+		f.skip = true
+		return len(p), nil
+	}
+	if len(p) > mediaDataMessageMaxSize-len(f.data) {
+		f.oversize = true
 		f.skip = true
 		return len(p), nil
 	}
@@ -67,7 +73,10 @@ func (f *usageFrame) complete(meter *sessionUsage) {
 	f.source = nil
 	if !f.skip {
 		meter.observe(f.data)
+	} else if f.oversize && meter != nil && meter.speech != nil {
+		meter.speech.partial = true
 	}
+	f.oversize = false
 	clear(f.data)
 	f.data, f.skip = f.data[:0], false
 }
@@ -90,7 +99,8 @@ type liveDuration struct {
 
 func usageEventType(kind string) bool {
 	switch kind {
-	case "response.created", "response.done", "response.event",
+	case "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.failed", "error",
+		"response.created", "response.done", "response.event",
 		"session.started", "session.paused", "session.resumed", "session.usage.updated", "session.closed":
 		return true
 	}
@@ -107,6 +117,8 @@ func parseUsageEvent(data []byte) (usageEvent, bool) {
 	}
 	e := usageEvent{kind: kind}
 	switch kind {
+	case "conversation.item.input_audio_transcription.completed", "conversation.item.input_audio_transcription.failed", "error":
+		return usageEvent{}, false
 	case "session.started":
 		e.standby = gjson.GetBytes(data, "session.wake_policy.type").Str == "speech"
 	case "session.paused", "session.resumed":

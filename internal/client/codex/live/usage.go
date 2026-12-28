@@ -37,6 +37,7 @@ type sessionUsage struct {
 	responses                  map[responseKey]time.Time
 	pending                    []usage.Record
 	duration                   liveDuration
+	speech                     *speechUsage
 	deferred                   *deferredDuration
 	pausedAt                   time.Time
 	standby, observedStandby   time.Duration
@@ -80,6 +81,10 @@ func (h *Handler) newSessionUsage(ctx context.Context, selected *auth.Auth, mode
 
 func (s *sessionUsage) observe(data []byte) {
 	if s == nil {
+		return
+	}
+	if s.speech != nil {
+		s.speech.observe(data)
 		return
 	}
 	if e, ok := parseUsageEvent(data); ok {
@@ -265,6 +270,12 @@ func (s *sessionUsage) finish() {
 	s.flush()
 	s.resolveDuration()
 	now := time.Now()
+	if s.speech != nil {
+		r := s.base
+		r.Media = s.speech.media()
+		s.publish(r, now)
+		s.speech = nil
+	}
 	if !s.primary && s.duration != (liveDuration{}) {
 		s.settleDuration(now, false)
 	}

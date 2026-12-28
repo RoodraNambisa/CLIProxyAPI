@@ -15,7 +15,7 @@ import (
 )
 
 func (h *Handler) HandleRealtimeWebsocket(c *gin.Context) {
-	if _, present := c.Request.URL.Query()["call_id"]; present {
+	if q := c.Request.URL.Query(); q.Has("call_id") && !q.Has("intent") {
 		h.HandleSideband(c)
 		return
 	}

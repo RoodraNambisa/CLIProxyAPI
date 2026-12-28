@@ -5,7 +5,7 @@ import "strings"
 // A name can be a text and an audio model at the same time. Index just the
 // audio registrations, so text selection needs no extra registry lock per key.
 type realtimeRoutes struct {
-	total, direct int
+	total, rtc, direct int
 }
 
 func realtimeSource(info *ModelInfo) CodexRealtimeCapability {
@@ -24,6 +24,9 @@ func realtimeContribution(info *ModelInfo) (c realtimeRoutes) {
 		if model.ID != "" || info.Type == CodexRealtimeModelType {
 			c.total = 1
 		}
+		if model.WebRTC {
+			c.rtc = 1
+		}
 		if model.WebSocket {
 			c.direct = 1
 		}
@@ -41,6 +44,7 @@ func (r *ModelRegistry) replaceRealtimeLocked(id string, old, next *ModelInfo) {
 	entry, _ := r.realtime.Load(id)
 	counts, _ := entry.(realtimeRoutes)
 	counts.total += after.total - before.total
+	counts.rtc += after.rtc - before.rtc
 	counts.direct += after.direct - before.direct
 	if counts.total == 0 {
 		r.realtime.Delete(id)
@@ -61,7 +65,7 @@ func (r *ModelRegistry) RealtimeRoute(id string) (onlyRealtime, webRTC, direct b
 	if reg := r.models[id]; reg != nil && reg.Count > 0 {
 		entry, _ := r.realtime.Load(id)
 		counts, _ := entry.(realtimeRoutes)
-		return counts.total == reg.Count, counts.total > 0, counts.direct > 0
+		return counts.total == reg.Count, counts.rtc > 0, counts.direct > 0
 	}
 	return model.ID != "", model.WebRTC, model.WebSocket
 }

@@ -35,6 +35,14 @@ func (h *Handler) HandleLiveWebsocket(c *gin.Context) {
 
 // HandleDirectWebsocket establishes a new native Realtime connection.
 func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
+	h.handleDirect(c, false)
+}
+
+func (h *Handler) HandleTranslationWebsocket(c *gin.Context) {
+	h.handleDirect(c, true)
+}
+
+func (h *Handler) handleDirect(c *gin.Context, translation bool) {
 	r := h.begin(c)
 	if r == nil {
 		return
@@ -53,7 +61,14 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 		r.fail(c, nil, nil, http.StatusBadRequest, "An existing call requires the sideband endpoint", "invalid_request_error", "realtime_sideband_required", nil, nil)
 		return
 	}
-	model := strings.TrimSpace(c.Query("model"))
+	query := c.Request.URL.Query()
+	model := strings.TrimSpace(query.Get("model"))
+	intent := query.Get("intent")
+	if len(query["model"]) > 1 || len(query["intent"]) > 1 || (intent != "" && (translation || intent != registry.RealtimeTranscription)) || query.Has("call_id") {
+		r.fail(c, nil, nil, 400, "Invalid realtime protocol or model selection", "invalid_request_error", "invalid_realtime_request", nil, nil)
+		return
+	}
+	implicit := model == ""
 	grant, temporary := clientSecretAuthorization(c)
 	if temporary {
 		if model != "" && model != grant.model {
@@ -63,7 +78,14 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 		model = grant.model
 	}
 	if model == "" {
-		model = registry.CodexRealtimeModelID
+		switch {
+		case translation:
+			model = registry.RealtimeTranslateModelID
+		case intent == registry.RealtimeTranscription:
+			model = registry.LiveTranscribeModelID
+		default:
+			model = registry.CodexRealtimeModelID
+		}
 	}
 	if errActive := r.active(); errActive != nil {
 		r.fail(c, errActive, nil, http.StatusServiceUnavailable, "Realtime setup is unavailable", "server_error", "realtime_setup_unavailable", nil, nil)
@@ -76,6 +98,11 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 	}
 	defer lease.Close()
 	selected := lease.CloneAuth()
+	cap := registry.CodexRealtimeModel(lease.Model())
+	if translation != (cap.Protocol == registry.RealtimeTranslation) || (intent != "" && cap.Protocol != intent) || (temporary && cap.Protocol != "") {
+		r.fail(c, nil, nil, 400, "The selected model requires its matching speech endpoint and a CPA API key", "invalid_request_error", "realtime_protocol_mismatch", nil, nil)
+		return
+	}
 	headers := realtimeProtocolHeaders(c.Request.Header)
 	if headers.Get("Originator") == "" {
 		headers.Set("Originator", "Codex Desktop")
@@ -165,6 +192,15 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 	r.capture.upgraded(upgradeHeaders)
 	r.capture.usage = h.newSessionUsage(r.ctx, selected, routedModel, usage.TransportWebSocket, false)
 	defer r.capture.usage.finish()
+	if cap.Protocol != "" {
+		r.capture.usage.speech = &speechUsage{}
+	}
+	if cap.Protocol == registry.RealtimeTranscription {
+		r.capture.transcription = &transcriptionInput{model: routedModel, requested: model}
+		if implicit {
+			r.capture.transcription.allow = func(id string) bool { return h.manager.AllowsTranscriptionModel(selected, id) }
+		}
+	}
 	_ = relayWebsockets(lease.Context(), downstream, upstream, r.keepalive, &r.capture)
 }
 
@@ -176,8 +212,15 @@ func directRealtimeModel(model string) string {
 }
 
 func (h *Handler) directRealtimeURL(model string) string {
+	base := strings.TrimRight(h.websocketBaseURL, "/")
+	switch registry.CodexRealtimeModel(model).Protocol {
+	case registry.RealtimeTranscription:
+		return base + "/realtime?intent=transcription"
+	case registry.RealtimeTranslation:
+		return base + "/realtime/translations?model=" + url.QueryEscape(model)
+	}
 	query := url.Values{"model": {model}}
-	return strings.TrimRight(h.websocketBaseURL, "/") + "/realtime?" + query.Encode()
+	return base + "/realtime?" + query.Encode()
 }
 
 func realtimeProtocolHeaders(source http.Header) http.Header {

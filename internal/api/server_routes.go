@@ -103,7 +103,6 @@ func (s *Server) setupRoutes() {
 		v1.POST("/realtime/sessions", s.codexLive.CreateLegacySession)
 		v1.POST("/realtime/calls/:call_id/hangup", s.codexLive.HandleHangup)
 		v1.POST("/realtime/transcription_sessions", s.codexLive.Unsupported("Transcription-only sessions"))
-		v1.GET("/realtime/translations", s.codexLive.Unsupported("Realtime translations"))
 		v1.POST("/realtime/translations", s.codexLive.Unsupported("Realtime translations"))
 		v1.POST("/realtime/translations/client_secrets", s.codexLive.Unsupported("Realtime translations"))
 		v1.POST("/realtime/calls/:call_id/accept", s.codexLive.Unsupported("SIP controls"))
@@ -135,6 +134,7 @@ func (s *Server) setupRoutes() {
 	// Local temporary credentials are accepted only by native connection routes.
 	liveV1 := s.engine.Group("/v1", s.codexLiveAuthMiddleware(), middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
 	liveV1.GET("/realtime", s.codexLive.HandleRealtimeWebsocket)
+	liveV1.GET("/realtime/translations", s.codexLive.HandleTranslationWebsocket)
 	liveV1.GET("/live", s.codexLive.HandleLiveWebsocket)
 	liveV1.GET("/live/:call_id", s.codexLive.HandleSideband)
 	liveV1.GET("/realtime/calls/:call_id", s.codexLive.HandleSideband)

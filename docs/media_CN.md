@@ -7,6 +7,8 @@
 | 从 CPA 临时上传一段 MP4 | 先 `POST /v1/files`，再 `POST /v1/responses` | 有模型和读帧权限的官方 Codex OAuth 账号 |
 | Codex Live 语音及视频上行 | `POST /v1/realtime/calls` 或 `POST /v1/live` | 启用 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
 | Codex OAuth 直连 Realtime WebSocket | `GET /v1/realtime?model=gpt-realtime-2.1`，升级到 WebSocket | 启用 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
+| 实时转写 | `GET /v1/realtime?intent=transcription`，升级到 WebSocket | 开启 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
+| 实时翻译 | `GET /v1/realtime/translations?model=gpt-realtime-translate`，升级到 WebSocket | 同上 |
 | 项目端实时语音和单路视频上行 | `POST /v1/live/sessions` | 声明了 `gpt-live-1.2` 的 OpenAI 兼容或 Codex API 渠道 |
 
 客户端调用以上接口使用 CPA 的调用密钥。管理控制台的登录密钥仅用于管理接口。请先确认所用账号、项目和文件的授权范围。模型目录可见、文件上传成功、视频读取成功是三件事。
@@ -116,8 +118,8 @@ jq -n --arg id "$file_id" '{
 
 「支持的实时模型」读取 `GET /v0/management/config` 的 `codex-realtime-models`。它展示内置协议能力，账号可用范围还受模型注册、排除规则、前缀和调用方权限限制。普通聊天、Responses 和 compact 请求不能用实时音频模型替代文本模型。
 
-- Live 系列用 WebRTC，可选 `gpt-live-1.2` 和 `gpt-live-1.2-codex` 等。客户端先发 SDP，再用通话 ID 加入控制连接。直接向 `GET /v1/live` 新建 WebSocket 会收到 `realtime_webrtc_required`。
-- Realtime 系列支持 WebRTC，也可以在 `GET /v1/realtime?model=gpt-realtime-2.1` 直接建立 WebSocket。新建连接会按各凭证的别名目标筛选协议。协议不匹配时不会重新向另一类上游提交会话。
+- Live 对话模型用 WebRTC，可选 `gpt-live-1.2` 和 `gpt-live-1.2-codex` 等。客户端先发 SDP，再用通话 ID 加入控制连接。直接向 `GET /v1/live` 新建 WebSocket 会收到 `realtime_webrtc_required`。
+- Realtime 对话模型支持 WebRTC，也可以在 `GET /v1/realtime?model=gpt-realtime-2.1` 直接建立 WebSocket。新建连接会按各凭证的别名目标筛选协议。协议不匹配时不会重新向另一类上游提交会话。
 - 为兼容旧客户端，直接 WebSocket 中的 `gpt-live-1-codex` 仍映射到 `gpt-realtime`。WebRTC 中不带版本号的 `gpt-realtime` 仍映射到 `gpt-live-1-codex`。其他新名称按对应的上游模型发送。
 
 打开 `codex.live-enabled` 后，用 CPA 调用密钥向 `POST /v1/realtime/calls` 提交 WebRTC SDP offer。可直接提交 `application/sdp`，也可提交 `application/json`，字段为 `sdp` 和 `session`。使用响应体中的 SDP answer 建立连接，保留 `Location` 里的通话 ID。
@@ -125,6 +127,18 @@ jq -n --arg id "$file_id" '{
 - 省略模型和协议时默认使用 `gpt-live-1.1-codex`。旧版 `quicksilver=v1` 客户端未指定模型时选用 `gpt-realtime-1.5`。显式协议头优先，已配置的模型别名和前缀仍按对应路由解析。版本对应关系见 [Codex 客户端源码](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/realtime_conversation.rs#L2587-L2595)。
 - 原调用方可通过 `/v1/live/{call_id}` 或 `/v1/realtime?call_id={call_id}` 加入控制通道。通话结束时用同一密钥调用 `POST /v1/realtime/calls/{call_id}/hangup`。只断开控制通道会保留通话。
 - 直连或中继均可协商 Opus 和单路 H.264 上行。中继使用 `codex.live-media-relay.max-video-kbps` 限制视频码率。收到视频包只表明传输成功。要验证模型理解画面，请让它识别问题中没有透露的内容。遇到 `delegation.created` 时，工作交给接入端处理，CPA 只转发事件。
+
+### 实时转写与翻译
+
+这两个专用入口使用 CPA 调用密钥和 Codex OAuth，支持 WebSocket。请勿携带 `call_id` 或 WebRTC 临时密钥。模型可用范围以凭证实际注册的名称为准。
+
+- [转写](https://developers.openai.com/api/docs/guides/realtime-transcription)连接 `/v1/realtime?intent=transcription`。收到 `session.created` 后发送下面的更新，等待 `session.updated` 后再用 `input_audio_buffer.append` 发送音频。关闭自动分段时用 `input_audio_buffer.commit` 提交。可将示例模型换成 `gpt-realtime-whisper`。只开放特定模型或使用前缀时，在握手地址追加 `&model=模型名` 以便选取凭证。未指定时按 `gpt-live-transcribe` 选择凭证，第一次更新可指定该凭证同时支持的另一个转写模型。绑定后切换模型需新建连接。
+
+```json
+{"type":"session.update","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"gpt-live-transcribe"},"turn_detection":null}}}}
+```
+
+- [翻译](https://developers.openai.com/api/docs/guides/realtime-translation)连接 `/v1/realtime/translations?model=gpt-realtime-translate`。通过 `session.update` 设置 `session.audio.output.language`，例如 `es`。使用 `session.input_audio_buffer.append` 发送 Base64 编码的 24 kHz 单声道 PCM16 音频。结束时发送 `session.close`，等待 `session.closed`。
 
 ## 项目 API Key 实时会话
 
@@ -174,11 +188,15 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 
 | 连接 | CPA 能读取的事件 |
 | --- | --- |
+| 转写 WebSocket | 按条目与内容序号去重，累加转写完成事件的 `usage.seconds`。 |
+| 翻译 WebSocket | 优先采用上游结算时长。缺少上报时按已转发的 PCM16 输入字节数估算，每秒 48,000 字节。 |
 | Realtime WebSocket | 上游 `response.done` 的实际用量。每轮按响应 ID 去重，后续轮次继续累计用量。 |
 | Codex OAuth WebRTC 直连 | 客户端同时建立经过 CPA 的控制连接时，可从该连接读取用量。仅有 SDP 信令且媒体和事件都直连时，CPA 看不到结算事件。 |
 | WebRTC 中继 | 可读取上游数据通道中的用量。与控制连接共享去重状态。项目 Live 直连时 CPA 只处理建连信令。 |
 
-会话结束优先采用上游实报 Token。两个通道同时存在时，时长结算最多延后 500 毫秒等待乱序 Token 报告，释放通话时立即结算。已结算的时长不再叠加迟到的 Token。仅收到部分时长或视频时长未知时会标为部分可计算。没有可用计量事件时显示未知。单帧超过 256 KiB 时跳过计量采样，原始帧继续转发。每通话最多跟踪 8192 个响应，队列积压持续到通话结束或达到跟踪上限时，统计可能不全，服务端会记录告警。
+Live 直连时，请在建连后用同一 CPA 调用密钥接入 `/v1/live/{call_id}`，保持控制连接直到结算。结束前通过事件通道发送 `{"type":"session.close"}`，等到 `session.closed` 再挂断。直接断开或只调用挂断接口可能丢失 `usage.audio_duration_ms`。也可在创建通话前启用媒体中继。建连成功和 HTTP 耗时无法证明音频消耗，未收到结算的历史记录保留未知。
+
+对话模型在会话结束时优先采用上游实报 Token。两个通道同时存在时，时长结算最多延后 500 毫秒等待乱序 Token 报告，释放通话时立即结算。已结算的时长不再叠加迟到的 Token。仅收到部分时长或视频时长未知时会标为部分可计算。没有可用计量事件时显示未知。单帧超过 256 KiB 时跳过计量采样，原始帧继续转发。每通话最多跟踪 8192 个响应，队列积压持续到通话结束或达到跟踪上限时，统计可能不全，服务端会记录告警。
 
 ## 排查
 

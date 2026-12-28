@@ -1,6 +1,7 @@
 package live
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -92,11 +93,24 @@ func copyWebsocket(destination, source *websocket.Conn, activity chan<- struct{}
 	if !toUpstream && capture != nil {
 		meter = capture.usage
 	}
+	var translate *speechUsage
+	if toUpstream && capture != nil && capture.usage != nil && capture.transcription == nil {
+		translate = capture.usage.speech
+	}
 	var sample usageFrame
+	var sent bytes.Buffer
 	for {
 		kind, reader, errRead := source.NextReader()
 		if errRead != nil {
 			return errRead
+		}
+		if toUpstream && capture != nil && capture.transcription != nil {
+			checked, err := capture.transcription.check(kind, reader, capture.usage)
+			if err != nil {
+				_ = source.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "Invalid transcription session or model"), time.Now().Add(time.Second))
+				return err
+			}
+			reader = checked
 		}
 		seg := capture.acquire()
 		writer, errWriter := destination.NextWriter(kind)
@@ -110,6 +124,10 @@ func copyWebsocket(destination, source *websocket.Conn, activity chan<- struct{}
 			return errWriter
 		}
 		var output io.Writer = writer
+		if translate != nil {
+			sent.Reset()
+			output = io.MultiWriter(writer, speechSample{&sent})
+		}
 		if activity != nil {
 			output = websocketActivityWriter{Writer: writer, activity: activity}
 		}
@@ -123,10 +141,21 @@ func copyWebsocket(destination, source *websocket.Conn, activity chan<- struct{}
 			reader = &sample
 		}
 		_, errCopy := io.Copy(output, reader)
+		if toUpstream && capture != nil && capture.transcription != nil {
+			buf := &capture.transcription.frame
+			clear(buf.Bytes())
+			if buf.Cap() > mediaDataMessageMaxSize {
+				*buf = bytes.Buffer{}
+			}
+		}
 		if errCopy != nil {
 			cancel(errCopy)
 		}
 		errClose := writer.Close()
+		if translate != nil && errCopy == nil && errClose == nil {
+			translate.sent(sent.Bytes())
+			clear(sent.Bytes())
+		}
 		if meter != nil && errCopy == nil {
 			sample.complete(meter)
 		}

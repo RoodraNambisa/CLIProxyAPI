@@ -5,6 +5,7 @@ import "testing"
 func TestCodexRealtimeCatalog(t *testing.T) {
 	// Pin the accepted request names independently of the registration table.
 	want := []string{
+		"gpt-live-transcribe", "gpt-realtime-whisper", "gpt-realtime-translate",
 		"gpt-live-1", "gpt-live-1-codex", "gpt-live-1.1", "gpt-live-1.1-codex",
 		"gpt-live-1.2", "gpt-live-1.2-codex", "gpt-realtime", "gpt-realtime-mini",
 		"gpt-realtime-1.5", "gpt-realtime-2", "gpt-realtime-2.1", "gpt-realtime-2.1-mini",
@@ -41,7 +42,8 @@ func TestCodexRealtimeTransportMatrix(t *testing.T) {
 	direct := map[string]bool{"gpt-realtime": true, "gpt-realtime-mini": true, "gpt-realtime-1.5": true, "gpt-realtime-2": true, "gpt-realtime-2.1": true, "gpt-realtime-2.1-mini": true, "gpt-realtime-2025-08-28": true, "gpt-realtime-mini-2025-12-15": true}
 	for _, model := range list {
 		cap := CodexRealtimeModel(model.ID)
-		if cap != model || !cap.WebRTC || cap.WebSocket != (direct[model.ID] || model.ID == CodexLiveModelID) {
+		speech := model.ID == "gpt-live-transcribe" || model.ID == "gpt-realtime-whisper" || model.ID == "gpt-realtime-translate"
+		if cap != model || cap.WebRTC == speech || (cap.Protocol != "") != speech || cap.WebSocket != (speech || direct[model.ID] || model.ID == CodexLiveModelID) {
 			t.Errorf("incorrect transport: %+v", cap)
 		}
 		if (cap.WebRTCModel != "" && (cap.ID != CodexRealtimeModelID || cap.WebRTCModel != CodexLiveModelID)) || (cap.WebSocketModel != "" && (cap.ID != CodexLiveModelID || cap.WebSocketModel != CodexRealtimeModelID)) {
@@ -69,6 +71,8 @@ func TestCodexRealtimeRegistrationChanges(t *testing.T) {
 			t.Fatalf("routes %v %v %v, want %v %v %v", a, b, c, only, rtc, ws)
 		}
 	}
+	put(a, "codex", "gpt-live-transcribe")
+	assert(true, false, true)
 	put(a, "codex", "gpt-live-1.2")
 	assert(true, true, false)
 	put(b, "codex", "gpt-realtime")

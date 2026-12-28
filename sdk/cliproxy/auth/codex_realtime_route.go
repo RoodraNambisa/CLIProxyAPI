@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
@@ -35,7 +36,7 @@ func (m *Manager) AcquireCodexRealtime(ctx, lifetime context.Context, model stri
 	}
 	model = strings.TrimSpace(model)
 	_, rtc, ws := m.models.RealtimeRoute(model)
-	if !rtc && !ws {
+	if !rtc && (!ws || format == codexWebRTC) {
 		return nil, ErrNotRealtimeModel
 	}
 	if format == codexWebSocket && !ws {
@@ -53,4 +54,15 @@ func nativeRealtimeModel(models protocolModels, client, model string, format tra
 		return "", ErrRealtimeRequiresWebRTC
 	}
 	return entry.ID, nil
+}
+
+// AllowsTranscriptionModel checks the first model selected in session.update
+// against the credential already leased for a model-less WebSocket handshake.
+func (m *Manager) AllowsTranscriptionModel(selected *Auth, id string) bool {
+	if selected == nil || !m.models.ClientModelAvailable(selected.ID, id) {
+		return false
+	}
+	entry := m.models.ClientRealtimeModel(selected.ID, id)
+	return entry.ID == id && entry.Protocol == registry.RealtimeTranscription &&
+		len(m.modelResolver().filterExecutionModels(selected, id, []string{id}, false)) == 1
 }

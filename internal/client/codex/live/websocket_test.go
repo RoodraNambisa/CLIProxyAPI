@@ -48,7 +48,8 @@ func newDirectLiveFixture(t *testing.T, cfg *config.Config, upstream http.Handle
 			c.Set("accessMetadata", map[string]string{sdkaccess.MetadataAllowedProviders: "claude"})
 		}
 	})
-	engine.GET("/v1/realtime", h.HandleDirectWebsocket)
+	engine.GET("/v1/realtime", h.HandleRealtimeWebsocket)
+	engine.GET("/v1/realtime/translations", h.HandleTranslationWebsocket)
 	server := httptest.NewServer(engine)
 	t.Cleanup(server.Close)
 	return h, m, server.URL + "/v1/realtime", a.ID
@@ -415,7 +416,7 @@ func TestLiveDirectWebsocketForwardsRealtimeModelNames(t *testing.T) {
 		_, _, _ = conn.ReadMessage()
 	})
 	for _, item := range registry.GetCodexRealtimeModels() {
-		if !strings.HasPrefix(item.ID, "gpt-realtime") {
+		if !strings.HasPrefix(item.ID, "gpt-realtime") || registry.CodexRealtimeModel(item.ID).Protocol != "" {
 			continue
 		}
 		conn, resp, err := liveTestDial(t, endpoint+"?model="+item.ID, "fixture-caller")

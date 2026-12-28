@@ -70,6 +70,8 @@ func TestDefaultUsageMediaPrices(t *testing.T) {
 		Kind: "live", Reference: true, Active: 0.05, Standby: 0.02, Video: 0.07,
 	}, "gpt-live-1.2-codex")
 
+	check(UsageMediaPrice{Kind: "speech", Active: 0.017}, "gpt-live-transcribe", "gpt-realtime-whisper")
+	check(UsageMediaPrice{Kind: "speech", Active: 0.034}, "gpt-realtime-translate")
 	for id := range prices {
 		t.Errorf("unexpected media price for %q", id)
 	}

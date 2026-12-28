@@ -21,12 +21,14 @@ Kimi 当前计费页的公开文本未显示 K2 系列单价。`kimi-k2.6` 采�
 
 ## 图片、Realtime 和 Live
 
-「使用统计 → 模型价格 → 多模态默认价」按模型 ID 搜索。2026-12-19 的目录包含 10 个图片、8 个 Realtime 和 6 个 Live 名称。其中 `gpt-image-2.5`、`gpt-image-2.6` 两个系列简称和 3 个 `gpt-live-*-codex` 名称采用对应公开型号的参考价。旧版 Image 1 系列保留历史价格。OAuth 消耗和渠道的实际结算以提供商为准。价格表不改变模型权限。
+「使用统计 → 模型价格 → 多模态默认价」按模型 ID 搜索。2026-12-19 的目录包含 10 个图片、8 个 Realtime、6 个 Live 对话名称和 3 个转写及翻译名称。其中 `gpt-image-2.5`、`gpt-image-2.6` 两个系列简称和 3 个 `gpt-live-*-codex` 名称采用对应公开型号的参考价。旧版 Image 1 系列保留历史价格。OAuth 消耗和渠道的实际结算以提供商为准。价格表不改变模型权限。
 
 | 类型 | 费用计算 |
 | --- | --- |
 | [图片](https://developers.openai.com/api/docs/pricing) | 文本和图片按各自的输入、缓存读取、输出单价计算。缓存量从对应输入中扣除。[Image 2 和 2.5 的缓存折扣](https://developers.openai.com/api/docs/guides/image-generation#cached-input-pricing)只适用于 Responses 图片工具。批量图片在尝试记录中计费，交付记录只统计请求。 |
 | [Realtime](https://developers.openai.com/api/docs/models/gpt-realtime-2.1) | 优先使用每轮 `response.done` 的文本、音频、图片和缓存 Token。缺少分类时只计能确定的分项。只有音频时长时使用下文的估算。 |
+| [Live Transcribe](https://developers.openai.com/api/docs/models/gpt-live-transcribe) 和 [Realtime Whisper](https://developers.openai.com/api/docs/models/gpt-realtime-whisper) | 每分钟 0.017 美元，按上游回报的音频秒数计。 |
+| [Realtime Translate](https://developers.openai.com/api/docs/models/gpt-realtime-translate) | 每分钟 0.034 美元。无结算时按已转发的 PCM16 输入时长估算。详见[实时用量](media_CN.md#实时用量)。 |
 | [Live](https://developers.openai.com/api/docs/models/gpt-live-1.2) | 以会话累计时长计费。视频时段采用含语音的总价，剩余活跃时段和待机时段分别计算。项目 WebRTC 按[初始化规则](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live#webrtc-initialization-charges)计入前 15 秒，已包含的时长不重复加收。Codex OAuth 不套用该最低时长。后端委派有单独用量时按委派模型计入。 |
 
 ### 按音频时长估算 Realtime

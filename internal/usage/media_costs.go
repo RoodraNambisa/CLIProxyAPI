@@ -58,7 +58,7 @@ func (d *RequestDetail) normalizeMedia(model, provider string) {
 			return
 		}
 		m = &coreusage.MediaUsage{Kind: p.Kind, Status: mediaReported}
-		if p.Kind == "live" || d.Tokens.TotalTokens == 0 {
+		if p.Kind == "live" || p.Kind == "speech" || d.Tokens.TotalTokens == 0 {
 			m.Status = mediaUnknown
 		} else if provider == "chatgpt-web" || d.ImageAggregation.Role == "attempt" {
 			m.Status = mediaEstimated
@@ -70,7 +70,7 @@ func (d *RequestDetail) normalizeMedia(model, provider string) {
 		m.Kind = "realtime"
 	}
 	switch m.Kind {
-	case "image", "live", "realtime":
+	case "image", "live", "realtime", "speech":
 	default:
 		d.Media = nil
 		return
@@ -213,7 +213,7 @@ func mediaEvidence(d *RequestDetail) mediaTotals {
 	}
 	partial := m.Status == mediaPartial
 	switch {
-	case m.Kind == "live" || (m.Kind == "realtime" && d.Tokens.TotalTokens == 0 && (m.Seconds > 0 || m.ActiveSeconds > 0)):
+	case m.Kind == "live" || m.Kind == "speech" || (m.Kind == "realtime" && d.Tokens.TotalTokens == 0 && (m.Seconds > 0 || m.ActiveSeconds > 0)):
 		t.Timed = 1
 		seconds, active, standby, video := m.Seconds, m.ActiveSeconds, m.StandbySeconds, m.VideoSeconds
 		if seconds == 0 {
@@ -402,7 +402,7 @@ func (a *costAggregateStats) project(model string, p ModelPrice) costProjection 
 	c.status = mediaReported
 	var amount float64
 	var missing bool
-	if r.Kind == "live" {
+	if r.Kind == "live" || r.Kind == "speech" {
 		if m.Timed == 0 {
 			return costProjection{status: mediaUnknown}
 		}

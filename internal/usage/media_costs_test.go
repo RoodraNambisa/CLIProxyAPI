@@ -37,6 +37,8 @@ func TestMediaCostEvidence(t *testing.T) {
 		status      string
 		micros      int64
 	}{
+		{"speech-transcribe", "gpt-live-transcribe", RequestDetail{Media: &core.MediaUsage{Kind: "speech", Status: "reported", Seconds: 4}}, mediaReported, 1133},
+		{"speech-translate", "gpt-realtime-translate", RequestDetail{Media: &core.MediaUsage{Kind: "speech", Status: "estimated", Seconds: 60}}, mediaEstimated, 34000},
 		{"ws-classified", rt, RequestDetail{Tokens: tokens}, mediaReported, 1944},
 		{"unexpected-image-output", rt, RequestDetail{Tokens: TokenStats{OutputTokens: 12, TotalTokens: 12, ModalityTokens: &core.ModalityTokens{TextOutputTokens: new(int64(4)), AudioOutputTokens: new(int64(7)), ImageOutputTokens: new(int64(1))}}}, mediaPartial, 544},
 		{"real-image", image, RequestDetail{Tokens: TokenStats{InputTokens: 20, OutputTokens: 515, TotalTokens: 535, ModalityTokens: &core.ModalityTokens{TextInputTokens: new(int64(20))}}}, mediaReported, 15550},

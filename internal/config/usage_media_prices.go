@@ -3,7 +3,7 @@ package config
 // UsageMediaPricesAsOf is the date of the built-in media price snapshot.
 const UsageMediaPricesAsOf = "2026-12-19"
 
-// UsageMediaPrice holds Standard rates for one image, realtime, or live model.
+// UsageMediaPrice holds Standard rates for one image, realtime, speech, or live model.
 // Reference marks a CPA alias that uses a related model's published rates.
 // Token rates are USD per million tokens. Cached rates apply to cache reads.
 type UsageMediaPrice struct {
@@ -19,7 +19,7 @@ type UsageMediaPrice struct {
 	CachedAudio float64 `json:"cached_audio"`
 	AudioOutput float64 `json:"audio_output"`
 
-	// Live rates are USD per minute, billed per second. Video includes Active.
+	// Live and speech rates are USD per minute, billed per second. Video includes Active.
 	Active  float64 `json:"active"`
 	Standby float64 `json:"standby"`
 	Video   float64 `json:"video"`
@@ -102,11 +102,14 @@ func DefaultUsageMediaPrices() map[string]UsageMediaPrice {
 		"gpt-realtime-2.1":             realtime2,
 		"gpt-realtime-2.1-mini":        realtimeMini,
 
-		"gpt-live-1":         live,
-		"gpt-live-1.1":       live,
-		"gpt-live-1.2":       live12,
-		"gpt-live-1-codex":   codexLive(live),
-		"gpt-live-1.1-codex": codexLive(live),
-		"gpt-live-1.2-codex": codexLive(live12),
+		"gpt-live-transcribe":    {Kind: "speech", Active: 0.017},
+		"gpt-realtime-whisper":   {Kind: "speech", Active: 0.017},
+		"gpt-realtime-translate": {Kind: "speech", Active: 0.034},
+		"gpt-live-1":             live,
+		"gpt-live-1.1":           live,
+		"gpt-live-1.2":           live12,
+		"gpt-live-1-codex":       codexLive(live),
+		"gpt-live-1.1-codex":     codexLive(live),
+		"gpt-live-1.2-codex":     codexLive(live12),
 	}
 }

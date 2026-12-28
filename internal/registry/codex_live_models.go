@@ -6,11 +6,16 @@ import (
 )
 
 const (
-	CodexRealtimeModelType = "codex-realtime"
-	CodexLiveV3ModelID     = "gpt-live-1.1-codex"
-	CodexRealtimeModelID   = "gpt-realtime"
-	CodexLiveModelID       = "gpt-live-1-codex"
-	CodexRealtime15ModelID = "gpt-realtime-1.5"
+	LiveTranscribeModelID    = "gpt-live-transcribe"
+	RealtimeWhisperModelID   = "gpt-realtime-whisper"
+	RealtimeTranslateModelID = "gpt-realtime-translate"
+	RealtimeTranscription    = "transcription"
+	RealtimeTranslation      = "translation"
+	CodexRealtimeModelType   = "codex-realtime"
+	CodexLiveV3ModelID       = "gpt-live-1.1-codex"
+	CodexRealtimeModelID     = "gpt-realtime"
+	CodexLiveModelID         = "gpt-live-1-codex"
+	CodexRealtime15ModelID   = "gpt-realtime-1.5"
 )
 
 // CodexRealtimeCapability describes new OAuth connections. A WebSocket
@@ -20,6 +25,7 @@ type CodexRealtimeCapability struct {
 	ID             string `json:"id"`
 	WebRTC         bool   `json:"webrtc"`
 	WebSocket      bool   `json:"websocket"`
+	Protocol       string `json:"protocol,omitempty"`
 	WebRTCModel    string `json:"webrtc_model,omitempty"`
 	WebSocketModel string `json:"websocket_model,omitempty"`
 }
@@ -37,9 +43,16 @@ func realtimeModel(id, name string) codexRealtimeModel {
 	return codexRealtimeModel{name, CodexRealtimeCapability{ID: id, WebRTC: true, WebSocket: true}}
 }
 
+func speechModel(id, name, protocol string) codexRealtimeModel {
+	return codexRealtimeModel{name, CodexRealtimeCapability{ID: id, WebSocket: true, Protocol: protocol}}
+}
+
 // The service can resolve aliases internally without reporting the actual
 // model used for a session. Never infer capabilities from a string prefix.
 var codexRealtimeModels = [...]codexRealtimeModel{
+	speechModel(LiveTranscribeModelID, "GPT Live Transcribe", RealtimeTranscription),
+	speechModel(RealtimeWhisperModelID, "GPT Realtime Whisper", RealtimeTranscription),
+	speechModel(RealtimeTranslateModelID, "GPT Realtime Translate", RealtimeTranslation),
 	liveModel(CodexLiveV3ModelID, "Codex Live 1.1"),
 	{"GPT Realtime", CodexRealtimeCapability{ID: CodexRealtimeModelID, WebRTC: true, WebSocket: true, WebRTCModel: CodexLiveModelID}},
 	{"Codex Live 1", CodexRealtimeCapability{ID: CodexLiveModelID, WebRTC: true, WebSocket: true, WebSocketModel: CodexRealtimeModelID}},
@@ -94,7 +107,9 @@ func GetCodexRealtimeModels() []*ModelInfo {
 	models := make([]*ModelInfo, 0, len(codexRealtimeModels))
 	for _, model := range codexRealtimeModels {
 		description := "Codex OAuth WebRTC"
-		if model.WebSocketModel != "" {
+		if model.Protocol != "" {
+			description = "Codex OAuth WebSocket " + model.Protocol
+		} else if model.WebSocketModel != "" {
 			description += " or WebSocket via " + model.WebSocketModel
 		} else if model.WebSocket {
 			description += " or Realtime WebSocket"
