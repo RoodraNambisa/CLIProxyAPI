@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	credits "github.com/router-for-me/CLIProxyAPI/v6/internal/antigravitycredits"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/antigravity"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
@@ -375,15 +375,7 @@ func (e *AntigravityExecutor) refreshToken(ctx context.Context, auth *cliproxyau
 	if auth.Metadata == nil {
 		auth.Metadata = make(map[string]any)
 	}
-	auth.Metadata["access_token"] = tokenResp.AccessToken
-	if tokenResp.RefreshToken != "" {
-		auth.Metadata["refresh_token"] = tokenResp.RefreshToken
-	}
-	auth.Metadata["expires_in"] = tokenResp.ExpiresIn
-	now := time.Now()
-	auth.Metadata["timestamp"] = now.UnixMilli()
-	auth.Metadata["expired"] = now.Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339)
-	auth.Metadata["type"] = antigravityAuthType
+	auth.LastRefreshedAt = tokenResp.ApplyRefresh(auth.Metadata)
 	if errProject := e.ensureAntigravityProjectID(ctx, auth, tokenResp.AccessToken); errProject != nil {
 		log.Warnf("antigravity executor: ensure project id failed: %v", errProject)
 	}
@@ -480,76 +472,16 @@ func (e *AntigravityExecutor) antigravityTokenRefreshKey(ctx context.Context, au
 		}
 	}
 	tokenHash := sha256.Sum256([]byte(refreshToken))
-	return strings.Join([]string{authID, instanceID, proxyURL, auth.EffectiveProxyBindingID(), globalProxyURL, roundTripperKey, fmt.Sprintf("%x", tokenHash)}, "|")
+	partition := ""
+	if auth != nil {
+		partition = antigravity.RefreshPartition(auth.Metadata)
+	}
+	return strings.Join([]string{partition, authID, instanceID, proxyURL, auth.EffectiveProxyBindingID(), globalProxyURL, roundTripperKey, fmt.Sprintf("%x", tokenHash)}, "|")
 }
 
-func (e *AntigravityExecutor) refreshTokenSingleFlight(ctx context.Context, auth *cliproxyauth.Auth, refreshToken string) (*antigravityTokenRefreshData, error) {
-
-	form := url.Values{}
-	form.Set("client_id", antigravityClientID)
-	form.Set("client_secret", antigravityClientSecret)
-	form.Set("grant_type", "refresh_token")
-	form.Set("refresh_token", refreshToken)
-
-	httpReq, errReq := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
-	if errReq != nil {
-		return nil, errReq
-	}
-	httpReq.Header.Set("Host", "oauth2.googleapis.com")
-	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	// Real Antigravity uses Go's default User-Agent for OAuth token refresh
-	httpReq.Header.Set("User-Agent", "Go-http-client/2.0")
-
-	httpClient := newAntigravityHTTPClient(ctx, e.cfg, auth, 0)
-	httpResp, errDo := helps.DoUpstreamHTTPRequest(httpClient, httpReq)
-	if errDo != nil {
-		return nil, errDo
-	}
-	defer func() {
-		if errClose := httpResp.Body.Close(); errClose != nil {
-			log.Errorf("antigravity executor: close response body error: %v", errClose)
-		}
-	}()
-
-	bodyBytes, errRead := io.ReadAll(httpResp.Body)
-	if errRead != nil {
-		return nil, errRead
-	}
-
-	if httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices {
-		sErr := statusErr{code: httpResp.StatusCode, msg: string(bodyBytes), retryAfter: antigravityRetryAfter(httpResp.Header, bodyBytes, time.Now())}
-		return nil, sErr
-	}
-
-	var tokenResp antigravityTokenRefreshData
-	if errUnmarshal := json.Unmarshal(bodyBytes, &tokenResp); errUnmarshal != nil {
-		return nil, errUnmarshal
-	}
-	return &tokenResp, nil
-}
-
-func antigravityRetryAfter(headers http.Header, body []byte, now time.Time) *time.Duration {
-	if headers != nil {
-		value := strings.TrimSpace(headers.Get("Retry-After"))
-		if seconds, errSeconds := strconv.ParseUint(value, 10, 64); errSeconds == nil {
-			const maxSeconds = uint64((1<<63 - 1) / int64(time.Second))
-			if seconds <= maxSeconds {
-				duration := time.Duration(seconds) * time.Second
-				return &duration
-			}
-		}
-		if retryAt, errTime := http.ParseTime(value); errTime == nil {
-			duration := retryAt.Sub(now)
-			if duration < 0 {
-				duration = 0
-			}
-			return &duration
-		}
-	}
-	if retryAfter, errDelay := helps.ParseRetryDelay(body); errDelay == nil {
-		return retryAfter
-	}
-	return nil
+func (e *AntigravityExecutor) refreshTokenSingleFlight(ctx context.Context, auth *cliproxyauth.Auth, refreshToken string) (*antigravity.TokenResponse, error) {
+	client := newAntigravityHTTPClient(ctx, e.cfg, auth, 0)
+	return antigravity.RefreshToken(ctx, client, refreshToken, auth.Metadata)
 }
 
 func (e *AntigravityExecutor) ensureAntigravityProjectID(ctx context.Context, auth *cliproxyauth.Auth, accessToken string) error {

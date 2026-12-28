@@ -55,7 +55,7 @@ func Antigravity(tokens *antigravity.TokenResponse, email, project string, now t
 		return nil
 	}
 	name := antigravity.CredentialFileName(email)
-	return &coreauth.Auth{
+	record := &coreauth.Auth{
 		ID: name, FileName: name, Provider: "antigravity", Label: email,
 		Metadata: map[string]any{
 			"type": "antigravity", "email": email, "project_id": project,
@@ -64,6 +64,8 @@ func Antigravity(tokens *antigravity.TokenResponse, email, project string, now t
 			"expired": now.Add(time.Duration(tokens.ExpiresIn) * time.Second).Format(time.RFC3339),
 		},
 	}
+	tokens.ApplyProfile(record.Metadata)
+	return record
 }
 
 // XAI constructs the initial record. Existing routing preferences are applied

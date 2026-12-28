@@ -16,14 +16,19 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/oauth2"
 )
 
 // TokenResponse represents OAuth token response from Google
 type TokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
-	TokenType    string `json:"token_type"`
+	AccessToken     string `json:"access_token"`
+	RefreshToken    string `json:"refresh_token"`
+	ExpiresIn       int64  `json:"expires_in"`
+	TokenType       string `json:"token_type"`
+	Scope           string `json:"scope,omitempty"`
+	clientID, track string
+	codeGranted     bool
+	requestedAt     time.Time
 }
 
 // userInfo represents Google user profile
@@ -34,6 +39,8 @@ type userInfo struct {
 // AntigravityAuth handles Antigravity OAuth authentication
 type AntigravityAuth struct {
 	httpClient *http.Client
+	profile    oauthProfile
+	verifier   string
 }
 
 type controlPlaneHTTPError struct {
@@ -228,11 +235,16 @@ func (o *AntigravityAuth) BuildAuthURL(state, redirectURI string) string {
 	}
 	params := url.Values{}
 	params.Set("access_type", "offline")
-	params.Set("client_id", ClientID)
+	p := o.oauthClient()
+	params.Set("client_id", p.id)
+	if o.verifier != "" {
+		params.Set("code_challenge_method", "S256")
+		params.Set("code_challenge", oauth2.S256ChallengeFromVerifier(o.verifier))
+	}
 	params.Set("prompt", "consent")
 	params.Set("redirect_uri", redirectURI)
 	params.Set("response_type", "code")
-	params.Set("scope", strings.Join(Scopes, " "))
+	params.Set("scope", p.scope())
 	params.Set("state", state)
 	return AuthEndpoint + "?" + params.Encode()
 }
@@ -241,44 +253,21 @@ func (o *AntigravityAuth) BuildAuthURL(state, redirectURI string) string {
 func (o *AntigravityAuth) ExchangeCodeForTokens(ctx context.Context, code, redirectURI string) (*TokenResponse, error) {
 	data := url.Values{}
 	data.Set("code", code)
-	data.Set("client_id", ClientID)
-	data.Set("client_secret", ClientSecret)
+	profile := o.oauthClient()
+	profile.clientValues(data)
 	data.Set("redirect_uri", redirectURI)
 	data.Set("grant_type", "authorization_code")
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, TokenEndpoint, strings.NewReader(data.Encode()))
+	if o.verifier != "" {
+		data.Set("code_verifier", o.verifier)
+	}
+	token, err := requestGrant(ctx, o.httpClient, data)
 	if err != nil {
-		return nil, fmt.Errorf("antigravity token exchange: create request: %w", err)
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, errDo := o.httpClient.Do(req)
-	if errDo != nil {
-		return nil, fmt.Errorf("antigravity token exchange: execute request: %w", errDo)
+	if err = profile.confirmGrant(token); err != nil {
+		return nil, err
 	}
-	defer func() {
-		if errClose := resp.Body.Close(); errClose != nil {
-			log.Errorf("antigravity token exchange: close body error: %v", errClose)
-		}
-	}()
-
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		bodyBytes, errRead := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-		if errRead != nil {
-			return nil, fmt.Errorf("antigravity token exchange: read response: %w", errRead)
-		}
-		body := strings.TrimSpace(string(bodyBytes))
-		if body == "" {
-			return nil, fmt.Errorf("antigravity token exchange: request failed: status %d", resp.StatusCode)
-		}
-		return nil, fmt.Errorf("antigravity token exchange: request failed: status %d: %s", resp.StatusCode, body)
-	}
-
-	var token TokenResponse
-	if errDecode := json.NewDecoder(resp.Body).Decode(&token); errDecode != nil {
-		return nil, fmt.Errorf("antigravity token exchange: decode response: %w", errDecode)
-	}
-	return &token, nil
+	return token, nil
 }
 
 // FetchUserInfo retrieves user email from Google

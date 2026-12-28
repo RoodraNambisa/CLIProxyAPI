@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/antigravity"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
@@ -29,8 +30,6 @@ const (
 	antigravityCountTokensPath             = "/v1internal:countTokens"
 	antigravityStreamPath                  = "/v1internal:streamGenerateContent"
 	antigravityGeneratePath                = "/v1internal:generateContent"
-	antigravityClientID                    = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-	antigravityClientSecret                = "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"
 	defaultAntigravityAgent                = "antigravity/1.21.9 darwin/arm64" // fallback only; overridden at runtime by misc.AntigravityUserAgent()
 	antigravityAuthType                    = "antigravity"
 	refreshSkew                            = 3000 * time.Second
@@ -87,20 +86,13 @@ var (
 	}
 )
 
-type antigravityTokenRefreshData struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
-	TokenType    string `json:"token_type"`
-}
-
 type antigravityTokenRefreshCall struct {
 	key       string
 	done      chan struct{}
 	cancel    context.CancelFunc
 	waiters   int
 	completed bool
-	result    *antigravityTokenRefreshData
+	result    *antigravity.TokenResponse
 	err       error
 }
 
@@ -143,7 +135,11 @@ func (e *AntigravityExecutor) Close() error {
 // Keep HTTP/1.1 for both managed and one-off requests. The credential's
 // transport pool, including its shutdown boundary, belongs to the service.
 func newAntigravityHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration) *http.Client {
-	return helps.NewStrictHTTP1Client(ctx, cfg, auth, timeout)
+	client := helps.NewStrictHTTP1Client(ctx, cfg, auth, timeout)
+	if auth == nil {
+		return client
+	}
+	return antigravity.ClientForAccount(client, auth.Metadata)
 }
 
 func (e *AntigravityExecutor) translationContext(ctx context.Context) context.Context {

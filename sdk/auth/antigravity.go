@@ -48,7 +48,10 @@ func (AntigravityAuthenticator) Login(ctx context.Context, cfg *config.Config, o
 		callbackPort = opts.CallbackPort
 	}
 
-	authSvc := antigravity.NewAntigravityAuth(cfg, nil)
+	authSvc, err := antigravity.NewLogin(cfg, nil)
+	if err != nil {
+		return nil, err
+	}
 	defer authSvc.CloseIdleConnections()
 
 	state, err := misc.GenerateRandomState()

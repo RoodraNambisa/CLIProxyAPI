@@ -183,7 +183,8 @@ func TestDiagnosticRefreshIsConditional(t *testing.T) {
 			}
 			d := h.diagnostics()
 			d.selectAuth(a)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			transport := diagnosticRefreshTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
 				switch change {
 				case "instance":
 					h.SetAuthManager(peer)
@@ -192,10 +193,9 @@ func TestDiagnosticRefreshIsConditional(t *testing.T) {
 						t.Error(err)
 					}
 				}
-				_, _ = io.WriteString(w, `{"access_token":"rotated-fixture","expires_in":1200}`)
-			}))
-			defer server.Close()
-			token, err := d.refreshAntigravityOAuthAccessToken(t.Context(), a, server.URL)
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"access_token":"rotated-fixture","expires_in":1200}`))}, nil
+			})
+			token, err := d.refreshAntigravityOAuthAccessToken(t.Context(), a, transport)
 			current, _ := owner.GetByID(a.ID)
 			untouched, _ := peer.GetByID(a.ID)
 			if untouched.Metadata["access_token"] != nil {
@@ -211,3 +211,7 @@ func TestDiagnosticRefreshIsConditional(t *testing.T) {
 		})
 	}
 }
+
+type diagnosticRefreshTransport func(*http.Request) (*http.Response, error)
+
+func (f diagnosticRefreshTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

@@ -235,7 +235,11 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 		return
 	}
 
-	authSvc := antigravity.NewAntigravityAuth(cfg, nil)
+	authSvc, errClient := antigravity.NewLogin(cfg, nil)
+	if errClient != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Antigravity OAuth client configuration is incomplete"})
+		return
+	}
 	redirectURI := fmt.Sprintf("http://localhost:%d/oauth-callback", antigravity.CallbackPort)
 	authURL := authSvc.BuildAuthURL(state, redirectURI)
 

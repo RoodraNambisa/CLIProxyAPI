@@ -36,6 +36,19 @@
 - 当 `GET /config` 返回 `oauth-result-tracking-supported: true` 时，普通登录使用 `GET /get-auth-status?state=…&require_known=true`。读取响应中的 `status`。等待或保存中是 `wait`，已保存是 `ok`。若 `status` 为 `error` 且 `code` 为 `oauth_result_unavailable`，结果无法核实，先检查凭证列表再决定是否重新登录。
 - 每个实例最多保留 256 个普通登录的保存标记。标记在 30 分钟后失效，查询不会续期。服务重启、凭证目标更换或容量淘汰后，可能无法核实原结果。省略 `require_known` 时，沿用普通登录找不到状态也返回 `ok` 的旧约定。定向恢复仍使用[独立的保存和验证结果](codex-recovery_CN.md)。
 
+### Antigravity 登录方式
+
+命令行和面板的新授权共用服务进程的环境设置。默认使用原有客户端。使用已注册且具备相应访问权限的 Unified OAuth 应用时，在启动服务前设置以下环境变量。
+
+| 变量 | 用途 |
+| --- | --- |
+| `CPA_ANTIGRAVITY_OAUTH_CLIENT` | 设为 `unified` 后，新登录使用授权码和 PKCE。未设置或为 `consumer` 时沿用原登录方式 |
+| `CPA_ANTIGRAVITY_UNIFIED_CLIENT_ID` | 注册应用的客户端 ID。刷新已有 Unified 凭证也需要同一 ID |
+| `CPA_ANTIGRAVITY_UNIFIED_CLIENT_SECRET` | 应用要求时通过部署环境提供，避免写入仓库、面板配置或凭证文件 |
+| `CPA_ANTIGRAVITY_ACCOUNT_TRACK` | 新登录的账号类型。默认 `consumer`，组织账号可选 `business` |
+
+为应用登记当前使用的回调地址 `http://localhost:<回调端口>/oauth-callback`。已有凭证按自身的 `oauth_client` 和 `account_track` 刷新。更换客户端 ID 后需重新授权。Unified 刷新只在明确的范围错误时以较小范围重试一次，仍需项目和邮箱权限。账户类型只发往受支持的 Google Cloud Code HTTPS 接口。使用自定义上游地址时，该请求头不会自动添加。
+
 ## 渠道编辑与冲突
 
 支持 `api-credential-management-supported` 的服务使用 `/provider-credentials` 创建渠道，按 ID 和 `revision` 修改或删除。子密钥版本覆盖自身和父渠道的公共设置。修改父渠道的 `api-key-entries` 时，数组确定成员和顺序，已有密钥按 `credential-id` 合并字段。省略字段保留原值，空密钥保留已存密钥。明确提交 `false`、`0`、空代理地址或可空配置的 `null` 可覆盖或清除相应配置。重复或不属于当前渠道的 ID 会被拒绝。

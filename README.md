@@ -20,6 +20,8 @@ CLIProxyAPI 为命令行工具、应用和 SDK 提供兼容 OpenAI、Gemini、Cl
 
 修改本地配置后，可用 `./cli-proxy-api -check-config -config data/config.yaml` [只读检查配置](docs/engineering_CN.md#本地检查)。
 
+Antigravity 默认沿用原登录方式。如需使用自己的 Unified OAuth 应用，请参阅[客户端和账号类型设置](docs/management-contract_CN.md#antigravity-登录方式)。
+
 ## 图片生成与编辑
 
 - `POST /v1/images/generations` 根据提示生成图片。

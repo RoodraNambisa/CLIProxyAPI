@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/antigravity"
 	"io"
 	"net/http"
 	"strings"
@@ -94,6 +95,9 @@ func (s *Service) fetchAntigravityModelCapabilityHints(ctx context.Context, auth
 		client.Transport = transport
 	}
 
+	if auth != nil {
+		client = antigravity.ClientForAccount(client, auth.Metadata)
+	}
 	for _, baseURL := range antigravityModelBaseURLs(auth) {
 		req, errReq := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+antigravityModelsPath, strings.NewReader(`{}`))
 		if errReq != nil {

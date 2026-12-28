@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/antigravity"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
@@ -22,13 +23,6 @@ import (
 )
 
 const defaultAPICallTimeout = 60 * time.Second
-
-const (
-	antigravityOAuthClientID     = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-	antigravityOAuthClientSecret = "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"
-)
-
-const antigravityOAuthTokenURL = "https://oauth2.googleapis.com/token"
 
 type apiCallRequest struct {
 	ProviderHeaders bool              `json:"provider_headers"`
@@ -183,6 +177,9 @@ func (d *credentialDiagnostics) executeAPICall(c *gin.Context, body apiCallReque
 	} else {
 		httpClient.Transport = apiCallTransportFor(d.config, auth)
 		defer httpClient.CloseIdleConnections()
+	}
+	if auth != nil && auth.Provider == "antigravity" {
+		httpClient = antigravity.ClientForAccount(httpClient, auth.Metadata)
 	}
 	// Only a credential-owned read can be repeated with refreshed headers.
 	if body.ProviderHeaders && method == http.MethodGet && body.Data == "" && headers.credentialHeader != "" && req.Header.Get("Authorization") == headers.credentialHeader {
@@ -408,14 +405,14 @@ func (d *credentialDiagnostics) resolveTokenForAuth(ctx context.Context, auth *c
 	}
 
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity") {
-		token, errToken := d.refreshAntigravityOAuthAccessToken(ctx, auth, antigravityOAuthTokenURL)
+		token, errToken := d.refreshAntigravityOAuthAccessToken(ctx, auth, nil)
 		return token, errToken
 	}
 
 	return tokenValueForAuth(auth), nil
 }
 
-func (d *credentialDiagnostics) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *coreauth.Auth, endpoint string) (string, error) {
+func (d *credentialDiagnostics) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *coreauth.Auth, transport http.RoundTripper) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -441,78 +438,25 @@ func (d *credentialDiagnostics) refreshAntigravityOAuthAccessToken(ctx context.C
 	if !d.current() {
 		return "", errDiagnosticChanged
 	}
-	tokenURL := strings.TrimSpace(endpoint)
-	if tokenURL == "" {
-		tokenURL = "https://oauth2.googleapis.com/token"
+	if transport == nil {
+		transport = apiCallTransportFor(d.config, auth)
 	}
-	form := url.Values{}
-	form.Set("client_id", antigravityOAuthClientID)
-	form.Set("client_secret", antigravityOAuthClientSecret)
-	form.Set("grant_type", "refresh_token")
-	form.Set("refresh_token", refreshToken)
-
-	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
-	if errReq != nil {
-		return "", errReq
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	httpClient := &http.Client{
-		Timeout:   defaultAPICallTimeout,
-		Transport: apiCallTransportFor(d.config, auth),
-	}
-	defer httpClient.CloseIdleConnections()
-	resp, errDo := httpClient.Do(req)
-	if errDo != nil {
-		return "", d.reportManagementProxyFailure(ctx, auth, errDo)
-	}
-	defer func() {
-		if errClose := resp.Body.Close(); errClose != nil {
-			log.Errorf("response body close error: %v", errClose)
+	client := &http.Client{Timeout: defaultAPICallTimeout, Transport: transport}
+	defer client.CloseIdleConnections()
+	tokenResp, err := antigravity.RefreshToken(ctx, client, refreshToken, metadata)
+	if err != nil {
+		var network *url.Error
+		if errors.As(err, &network) {
+			return "", d.reportManagementProxyFailure(ctx, auth, err)
 		}
-	}()
-
-	bodyBytes, errRead := io.ReadAll(resp.Body)
-	if errRead != nil {
-		return "", errRead
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("antigravity oauth token refresh failed: status %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
-	}
-
-	var tokenResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		ExpiresIn    int64  `json:"expires_in"`
-		TokenType    string `json:"token_type"`
-	}
-	if errUnmarshal := json.Unmarshal(bodyBytes, &tokenResp); errUnmarshal != nil {
-		return "", errUnmarshal
-	}
-
-	if strings.TrimSpace(tokenResp.AccessToken) == "" {
-		return "", fmt.Errorf("antigravity oauth token refresh returned empty access_token")
-	}
-
-	if auth.Metadata == nil {
-		auth.Metadata = make(map[string]any)
+		return "", err
 	}
 	if !d.current() {
 		return "", errDiagnosticChanged
 	}
 	expected := auth
 	auth = expected.Clone()
-	now := time.Now()
-	auth.Metadata["access_token"] = strings.TrimSpace(tokenResp.AccessToken)
-	if strings.TrimSpace(tokenResp.RefreshToken) != "" {
-		auth.Metadata["refresh_token"] = strings.TrimSpace(tokenResp.RefreshToken)
-	}
-	if tokenResp.ExpiresIn > 0 {
-		auth.Metadata["expires_in"] = tokenResp.ExpiresIn
-		auth.Metadata["timestamp"] = now.UnixMilli()
-		auth.Metadata["expired"] = now.Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339)
-	}
-	auth.Metadata["type"] = "antigravity"
+	now := tokenResp.ApplyRefresh(auth.Metadata)
 
 	if manager := d.manager; manager != nil {
 		auth.LastRefreshedAt = now
