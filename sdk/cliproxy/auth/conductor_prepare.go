@@ -89,8 +89,22 @@ func (m *Manager) prepareRequestAuth(ctx context.Context, executor ProviderExecu
 		if !ok && result.Val != nil {
 			return auth, fmt.Errorf("chatgpt-web request auth preparation returned %T", result.Val)
 		}
+		if result.Shared {
+			prepared = requestFlightAuth(prepared, auth)
+		}
 		return prepared, nil
 	}
+}
+
+// A flight publishes one credential snapshot, but proxy bindings are selected
+// per request. Neither the leader nor a waiter may mutate the published value.
+func requestFlightAuth(result, caller *Auth) *Auth {
+	owned := result.Clone()
+	if caller != nil {
+		clearRuntimeProxy(owned)
+		carryRuntimeProxy(caller, owned)
+	}
+	return owned
 }
 
 func requestAuthPrepareFlightKey(auth *Auth) string {

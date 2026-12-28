@@ -161,6 +161,9 @@ func (m *Manager) recoverUnauthorizedAuth(ctx context.Context, executor Provider
 		if !ok && result.Val != nil {
 			return auth, fmt.Errorf("unauthorized auth recovery returned %T", result.Val)
 		}
+		if result.Shared {
+			recovered = requestFlightAuth(recovered, auth)
+		}
 		return recovered, nil
 	}
 }
@@ -295,7 +298,8 @@ func (m *Manager) waitForChatGPTWebRequestRefresh(
 		if !ok && flight.result.Val != nil {
 			return nil, fmt.Errorf("chatgpt-web credential refresh returned %T", flight.result.Val)
 		}
-		return refreshed, nil
+		// This result may also be read by other waiters after flight.done.
+		return requestFlightAuth(refreshed, expected), nil
 	}
 }
 

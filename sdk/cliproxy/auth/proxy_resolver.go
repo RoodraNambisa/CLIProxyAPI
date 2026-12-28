@@ -270,7 +270,7 @@ func (m *Manager) ReportProxyFailure(ctx context.Context, auth *Auth, err error)
 }
 
 func carryRuntimeProxy(from, to *Auth) {
-	if from == nil || to == nil || strings.TrimSpace(to.ProxyURL) != "" || to.runtimeProxyResolved || strings.TrimSpace(to.RuntimeProxyURL) != "" || strings.TrimSpace(to.RuntimeProxyBindingID) != "" {
+	if from == nil || to == nil || from == to || strings.TrimSpace(to.ProxyURL) != "" || to.runtimeProxyResolved || strings.TrimSpace(to.RuntimeProxyURL) != "" || strings.TrimSpace(to.RuntimeProxyBindingID) != "" {
 		return
 	}
 	to.RuntimeProxyURL = from.RuntimeProxyURL
