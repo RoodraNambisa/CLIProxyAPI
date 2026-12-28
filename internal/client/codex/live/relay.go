@@ -135,6 +135,13 @@ func copyWebsocket(destination websocketWriter, source *websocket.Conn, activity
 			}
 			reader = checked
 		}
+		if toUpstream && capture != nil && capture.quicksilver != nil {
+			converted, err := capture.quicksilver.adapt(kind, reader)
+			if err != nil {
+				return err
+			}
+			reader = converted
+		}
 		seg := capture.acquire()
 		writer, errWriter := destination.NextWriter(kind)
 		if errWriter != nil {

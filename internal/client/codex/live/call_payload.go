@@ -177,6 +177,11 @@ func (p callPayload) withModel(model string) (callPayload, error) {
 			return callPayload{}, errObject
 		}
 		session["model"] = encodedModel
+		// Frameless Live offers use delegation and instructions without the
+		// legacy Realtime session type. Keep ordinary V1 offers unchanged.
+		if cap := registry.CodexRealtimeModel(model); cap.WebRTC && !cap.WebSocket && liveString(session["type"]) == quicksilverIntent {
+			delete(session, "type")
+		}
 		payload["session"], _ = json.Marshal(session)
 	} else if _, exists := payload["model"]; !exists {
 		payload["session"], _ = json.Marshal(map[string]json.RawMessage{"model": encodedModel})

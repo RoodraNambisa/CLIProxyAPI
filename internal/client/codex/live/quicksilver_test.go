@@ -1,13 +1,17 @@
 package live
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/tidwall/gjson"
 )
 
 func TestQuicksilverNewSession(t *testing.T) {
@@ -19,7 +23,7 @@ func TestQuicksilverNewSession(t *testing.T) {
 	} {
 		t.Run(tc.model, func(t *testing.T) {
 			_, _, endpoint, _ := newDirectLiveFixture(t, cfg, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.RequestURI() != "/v1/realtime?intent=quicksilver&model="+tc.model || r.Header.Get("OpenAI-Alpha") != realtimeAlphaV1 {
+				if r.URL.RequestURI() != "/v1/realtime?model="+tc.model || r.Header.Get("OpenAI-Alpha") != "" {
 					t.Errorf("unexpected handshake %s %q", r.URL, r.Header.Get("OpenAI-Alpha"))
 				}
 				if r.Header.Get("Voice-Session-Id") != "voice-1" || r.Header.Get("X-Codex-Turn-Metadata") != `{"thread_source":"cli"}` {
@@ -35,6 +39,14 @@ func TestQuicksilverNewSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer closeRealtimeSocket(conn)
+			const initial = `{"type":"session.update","session":{"type":"quicksilver","instructions":"keep","audio":{"input":{"format":{"type":"audio/pcm","rate":24000}},"output":{"voice":"cove"}}}}`
+			if err = conn.WriteMessage(websocket.TextMessage, []byte(initial)); err != nil {
+				t.Fatal(err)
+			}
+			_, got, err := conn.ReadMessage()
+			if err != nil || gjson.GetBytes(got, "session.type").Str != "realtime" || gjson.GetBytes(got, "session.audio.output.voice").Exists() || gjson.GetBytes(got, "session.audio.input.format.rate").Int() != 24000 || gjson.GetBytes(got, "session.instructions").Str != "keep" {
+				t.Fatal("old session shape forwarded or lost audio settings", err)
+			}
 			for _, msg := range []string{`{"type":"session.created"}`, `{"type":"response.done"}`} {
 				if err := conn.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
 					t.Fatal(err)
@@ -97,6 +109,44 @@ func TestVoiceHeadersDoNotCopyUnrelatedMetadata(t *testing.T) {
 		header := realtimeProtocolHeaders(http.Header{"Voice-Session-Id": {strings.Repeat("x", 260)}, "X-Codex-Turn-Metadata": {source}})
 		if header.Get("Voice-Session-Id") != "" || header.Get("X-Codex-Turn-Metadata") != "" {
 			t.Error("invalid metadata was forwarded")
+		}
+	}
+}
+
+func TestQuicksilverFragmentedInput(t *testing.T) {
+	q := &quicksilverInput{}
+	for _, raw := range []string{
+		`{"type":"input_audio_buffer.append","audio":"` + strings.Repeat("A", 2*MaxLiveEnvelope) + `"}`,
+		`{"event_id":"first","session":{"type":"realtime","audio":{"output":{"voice":"alloy"}}},"type":"session.update"}`,
+		`{"data":"` + strings.Repeat("z", MaxLiveEnvelope) + `","type":"other"}`,
+		`{"type":"response.create","response":{"instructions":"quicksilver"}}`,
+	} {
+		r, err := q.adapt(websocket.TextMessage, strings.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(r)
+		if err != nil || !bytes.Equal(got, []byte(raw)) {
+			t.Error("unrelated event changed")
+		}
+	}
+	frame := `{"event_id":"second","session":{"type":"quicksilver","audio":{"output":{"voice":"marin"}}},"type":"session.update"}`
+	r, err := q.adapt(websocket.TextMessage, iotest.OneByteReader(strings.NewReader(frame)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(r)
+	if err != nil || gjson.GetBytes(got, "session.type").Str != "realtime" || gjson.GetBytes(got, "session.audio.output.voice").Str != "marin" {
+		t.Fatal("supported voice changed")
+	}
+}
+
+func TestQuicksilverOfferOnlyRemovesLegacyTypeFromLive(t *testing.T) {
+	in := callPayload{contentType: "application/json", body: []byte(`{"sdp":"v=0","session":{"type":"quicksilver","instructions":"ok"}}`)}
+	for _, id := range []string{"gpt-live-1.2", "gpt-live-1.1-codex", "gpt-realtime-1.5"} {
+		out, err := in.withModel(id)
+		if err != nil || gjson.GetBytes(out.body, "session.type").Exists() != (id == "gpt-realtime-1.5") || gjson.GetBytes(out.body, "session.instructions").Str != "ok" {
+			t.Error("unexpected session shape", id)
 		}
 	}
 }

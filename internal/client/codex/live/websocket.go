@@ -107,8 +107,8 @@ func (h *Handler) handleDirect(c *gin.Context, translation bool) {
 		return
 	}
 	headers := realtimeProtocolHeaders(c.Request.Header)
-	if alpha := c.GetHeader("OpenAI-Alpha"); quicksilver && (alpha == realtimeAlphaV1 || alpha == realtimeAlphaV2) {
-		headers.Set("OpenAI-Alpha", alpha)
+	if quicksilver {
+		r.capture.quicksilver = &quicksilverInput{}
 	}
 	if headers.Get("Originator") == "" {
 		headers.Set("Originator", "Codex Desktop")
@@ -125,7 +125,8 @@ func (h *Handler) handleDirect(c *gin.Context, translation bool) {
 	if r.capture.current != nil {
 		defer r.capture.setupFailed(c.Writer)
 	}
-	upstream, response, errDial := lease.DialWebsocket(h.directRealtimeURL(routedModel, quicksilver), headers, websocket.Subprotocols(c.Request))
+	target := h.directRealtimeURL(routedModel)
+	upstream, response, errDial := lease.DialWebsocket(target, headers, websocket.Subprotocols(c.Request))
 	if errDial != nil {
 		status := realtimeErrorStatus(errDial, http.StatusBadGateway)
 		var body []byte
@@ -197,7 +198,7 @@ func (h *Handler) handleDirect(c *gin.Context, translation bool) {
 	}
 	r.capture.upgraded(upgradeHeaders)
 	r.capture.usage = h.newSessionUsage(r.ctx, selected, routedModel, usage.TransportWebSocket, false)
-	r.capture.usage.target(h.directRealtimeURL(routedModel, quicksilver))
+	r.capture.usage.target(target)
 	defer r.capture.usage.finish()
 	if cap.Protocol != "" {
 		r.capture.usage.speech = &speechUsage{}
@@ -218,7 +219,7 @@ func directRealtimeModel(model string) string {
 	return model
 }
 
-func (h *Handler) directRealtimeURL(model string, quicksilver bool) string {
+func (h *Handler) directRealtimeURL(model string) string {
 	base := strings.TrimRight(h.websocketBaseURL, "/")
 	switch registry.CodexRealtimeModel(model).Protocol {
 	case registry.RealtimeTranscription:
@@ -226,11 +227,7 @@ func (h *Handler) directRealtimeURL(model string, quicksilver bool) string {
 	case registry.RealtimeTranslation:
 		return base + "/realtime/translations?model=" + url.QueryEscape(model)
 	}
-	query := url.Values{"model": {model}}
-	if quicksilver {
-		query.Set("intent", quicksilverIntent)
-	}
-	return base + "/realtime?" + query.Encode()
+	return base + "/realtime?model=" + url.QueryEscape(model)
 }
 
 func realtimeProtocolHeaders(source http.Header) http.Header {

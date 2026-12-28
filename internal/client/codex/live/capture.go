@@ -23,6 +23,7 @@ const (
 type realtimeCapture struct {
 	projectInput           func([]byte) bool
 	transcription          *transcriptionInput
+	quicksilver            *quicksilverInput
 	usage                  *sessionUsage // Independent of optional request capture and its segment lifetime.
 	store                  *requestcapture.Store
 	seed                   requestcapture.Seed
