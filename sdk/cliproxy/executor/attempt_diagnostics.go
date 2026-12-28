@@ -26,6 +26,7 @@ type RequestExecutionDiagnostics struct {
 // first marker inline so a request without retries needs no extra allocation.
 type executionAttempt struct {
 	target       string
+	sse          bool
 	diagnostics  *RequestExecutionDiagnostics
 	credential   uint64
 	failureStage string

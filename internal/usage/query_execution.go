@@ -8,23 +8,32 @@ import (
 )
 
 const (
-	ExecutionFilterWebsocket  = "websocket"
-	ExecutionFilterWSRecovery = "ws_recovery"
-	ExecutionFilterPersistent = "persistent"
-	ExecutionFilterUpdates    = "updates"
-	ExecutionFilterSwitched   = "switched"
-	ExecutionFilterEchoed     = "echoed"
-	ExecutionFilterNoReport   = "unreported"
-	ExecutionFilterCompatible = "compatibility"
-	ExecutionFilterChanged    = "changed"
-	ExecutionFilterRetried    = "retried"
-	ExecutionFilterIssues     = "issues"
+	ExecutionFilterWebsocket     = "websocket"
+	ExecutionFilterWSRecovery    = "ws_recovery"
+	ExecutionFilterWSFallback    = "ws_fallback"
+	ExecutionFilterWSReconnect   = "ws_reconnect"
+	ExecutionFilterChangedTarget = "target_switch"
+	ExecutionFilterUpstreamHTTP  = "upstream_http"
+	ExecutionFilterUpstreamSSE   = "upstream_sse"
+	ExecutionFilterUpstreamWS    = "upstream_ws"
+	ExecutionFilterPersistent    = "persistent"
+	ExecutionFilterUpdates       = "updates"
+	ExecutionFilterSwitched      = "switched"
+	ExecutionFilterEchoed        = "echoed"
+	ExecutionFilterNoReport      = "unreported"
+	ExecutionFilterCompatible    = "compatibility"
+	ExecutionFilterChanged       = "changed"
+	ExecutionFilterRetried       = "retried"
+	ExecutionFilterIssues        = "issues"
 )
 
 // ValidExecutionFilter reports whether the detail query supports this filter.
 func ValidExecutionFilter(filter string) bool {
 	switch filter {
-	case "", "all", ExecutionFilterWebsocket, ExecutionFilterWSRecovery, ExecutionFilterPersistent, ExecutionFilterUpdates, ExecutionFilterChanged, ExecutionFilterRetried, ExecutionFilterIssues,
+	case "", "all", ExecutionFilterWSFallback, ExecutionFilterWSReconnect, ExecutionFilterChangedTarget,
+		ExecutionFilterUpstreamHTTP, ExecutionFilterUpstreamSSE, ExecutionFilterUpstreamWS,
+		ExecutionFilterWebsocket, ExecutionFilterWSRecovery, ExecutionFilterPersistent, ExecutionFilterUpdates,
+		ExecutionFilterChanged, ExecutionFilterRetried, ExecutionFilterIssues,
 		ExecutionFilterSwitched, ExecutionFilterEchoed, ExecutionFilterNoReport, ExecutionFilterCompatible:
 		return true
 	}
@@ -42,12 +51,24 @@ func (d *RequestDetail) hasWebsocketEvidence() bool {
 func (d *RequestDetail) matchesExecutionFilter(filter string) bool {
 	e := &d.Execution
 	switch filter {
+	case ExecutionFilterChangedTarget:
+		return d.AttemptDetails.ChangedTarget()
+	case ExecutionFilterWSFallback:
+		return e.WSRecovery == coreusage.WSRecoveryFallback || d.AttemptDetails.HasProtocol("", coreusage.WSRecoveryFallback)
+	case ExecutionFilterWSReconnect:
+		return e.WSRecovery == coreusage.WSRecoveryReconnected || d.AttemptDetails.HasProtocol("", coreusage.WSRecoveryReconnected)
+	case ExecutionFilterUpstreamHTTP:
+		return d.UpstreamTransport == coreusage.TransportHTTP || d.AttemptDetails.HasProtocol("http", 0)
+	case ExecutionFilterUpstreamSSE:
+		return d.UpstreamTransport == coreusage.TransportSSE || d.AttemptDetails.HasProtocol("sse", 0)
+	case ExecutionFilterUpstreamWS:
+		return d.UpstreamTransport == coreusage.TransportWebSocket || e.UpstreamTransport == coreusage.WSTransportWebSocket || d.AttemptDetails.HasProtocol("websocket", 0)
 	case ExecutionFilterWebsocket:
-		return d.hasWebsocketEvidence()
+		return d.hasWebsocketEvidence() || d.AttemptDetails.HasProtocol("websocket", 0)
 	case ExecutionFilterWSRecovery:
 		// Show both the interrupt and any recovery. Older records can have an
 		// explicit reason but no receipt. An HTTP interruption alone isn't WS.
-		return e.WSInterrupt != 0 || e.WSRecovery != coreusage.WSRecoveryUnset || e.WSRecoveryReason != 0 ||
+		return d.AttemptDetails.HasWSRecovery() || e.WSInterrupt != 0 || e.WSRecovery != coreusage.WSRecoveryUnset || e.WSRecoveryReason != 0 ||
 			e.WSTransfer == coreusage.WSTransferClientReplay || e.WSTransfer == coreusage.WSTransferReplay ||
 			e.WSTransfer == coreusage.WSTransferReplayRequired ||
 			(e.IncompleteReason == coreusage.IncompleteInterrupted && d.hasWebsocketEvidence())

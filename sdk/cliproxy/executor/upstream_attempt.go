@@ -72,7 +72,7 @@ func FinishUpstreamUsage(ctx context.Context, authIndex string, failed bool, sta
 	if attempt.number == 0 || attempt.number != d.counts.attempts {
 		return nil
 	}
-	return d.trace.finish(attempt.number, authIndex, failed, statusCode, upstreamStatusCode, errorCode, attempt.target)
+	return d.trace.finish(attempt.number, authIndex, failed, statusCode, upstreamStatusCode, errorCode, attempt)
 }
 
 type upstreamAttemptError struct{ cause error }

@@ -113,6 +113,7 @@ type DetailPage struct {
 	RequestPathSupported      bool   `json:"request_path_supported"`
 	ExecutionFiltersSupported bool   `json:"execution_filters_supported"`
 	WebsocketFiltersSupported bool   `json:"websocket_filters_supported"`
+	UpstreamFiltersSupported  bool   `json:"upstream_filters_supported"`
 	// Resolved by management after releasing the statistics lock. Runtime
 	// names never enter the retained request history or its snapshots.
 	AttemptAuthLabels map[string]string `json:"attempt_auth_labels,omitempty"`
@@ -355,14 +356,14 @@ func newDetailPage(items []DetailEntry, total, offset, limit int) DetailPage {
 		ClientIPHeaderSupported:   true,
 		RequestPathSupported:      true,
 		ExecutionFiltersSupported: true,
-		WebsocketFiltersSupported: true,
-		Items:                     items,
-		Details:                   items,
-		Total:                     total,
-		Offset:                    offset,
-		Limit:                     limit,
-		NextOffset:                nextOffset,
-		HasMore:                   hasMore,
-		TotalMatched:              total,
+		WebsocketFiltersSupported: true, UpstreamFiltersSupported: true,
+		Items:        items,
+		Details:      items,
+		Total:        total,
+		Offset:       offset,
+		Limit:        limit,
+		NextOffset:   nextOffset,
+		HasMore:      hasMore,
+		TotalMatched: total,
 	}
 }

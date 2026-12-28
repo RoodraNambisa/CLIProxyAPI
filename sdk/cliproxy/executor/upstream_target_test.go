@@ -9,6 +9,7 @@ import (
 
 func TestUpstreamTargetPublicTemplates(t *testing.T) {
 	for raw, want := range map[string]string{
+		"https://example.invalid:00000443/v1/messages": "https://example.invalid:443/v1/messages",
 		"https://" + url.UserPassword("fixture", "secret").String() + "@EXAMPLE.invalid:443/private/tenant/v1/responses?token=secret#secret": "https://example.invalid:443/v1/responses",
 		"wss://api.openai.com/v1/live/sessions/session_secret/attach":                                                                        "wss://api.openai.com/v1/live/sessions/{id}/attach",
 		"https://example.invalid/v1/projects/secret/locations/us/models/private:generateContent?key=hidden":                                  "https://example.invalid/models/{model}:generateContent",
@@ -36,7 +37,7 @@ func TestUpstreamTargetRetryMetadata(t *testing.T) {
 	SetWebsocketTarget(other, "wss://second.example.invalid/v1/responses?request=secret")
 	MarkUpstreamAttempt(other)
 	h := FinishUpstreamUsage(other, attemptIndexB, false, 200, 0, "")
-	if h.Len() != 2 || !h.MatchesTarget("first.example") || h.At(1).UpstreamTarget != DispatchedTarget(other) || h.At(0).UpstreamTarget != DispatchedTarget(first) {
+	if h.Len() != 2 || !h.MatchesTarget(func(s string) bool { return strings.Contains(s, "first.example") }) || h.At(1).UpstreamTarget != DispatchedTarget(other) || h.At(0).UpstreamTarget != DispatchedTarget(first) {
 		t.Fatalf("wrong per-attempt target %+v", h)
 	}
 	raw, err := json.Marshal(h)

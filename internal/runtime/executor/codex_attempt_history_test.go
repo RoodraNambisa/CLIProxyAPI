@@ -136,6 +136,9 @@ func TestUsageAttemptDetailsWithLocalCodex(t *testing.T) {
 				t.Fatalf("got %d logical records", len(rows))
 			}
 			row := rows[0]
+			if row.UpstreamTransport != usage.TransportSSE {
+				t.Errorf("missing SSE evidence: %s", row.UpstreamTransport)
+			}
 			if row.UpstreamTarget != server.URL+"/responses" {
 				t.Errorf("target = %q", row.UpstreamTarget)
 			}
@@ -158,6 +161,9 @@ func TestUsageAttemptDetailsWithLocalCodex(t *testing.T) {
 			}
 			for n := range h.Len() {
 				step := h.At(n)
+				if step.UpstreamTransport != "sse" {
+					t.Errorf("unexpected retry transport: %s", step.UpstreamTransport)
+				}
 				if step.UpstreamTarget != server.URL+"/responses" {
 					t.Errorf("attempt %d target = %q", n, step.UpstreamTarget)
 				}

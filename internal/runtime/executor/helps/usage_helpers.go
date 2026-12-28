@@ -363,7 +363,13 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		r.executionDiagnostics.ClearFailureForAttempt(ctx)
 	}
 	primaryRecord := r.buildUsageRecord(ctx, r.model, detail, failed, true)
-	primaryRecord.UpstreamTarget = cliproxyexecutor.DispatchedTarget(ctx)
+	target, transport := cliproxyexecutor.DispatchedEndpoint(ctx)
+	primaryRecord.UpstreamTarget = target
+	// A bare WS fallback observation only identifies the HTTP carrier.
+	// Preserve a reporter-provided SSE classification without a wire target.
+	if transport != "" && (target != "" || transport != "http" || primaryRecord.UpstreamTransport == usage.TransportUnset) {
+		primaryRecord.UpstreamTransport = usage.ParseTransport(transport)
+	}
 	if primaryRecord.Execution.ClientTransport == usage.WSTransportWebSocket {
 		if turn := cliproxyexecutor.WebsocketTurnFromContext(ctx); turn != nil {
 			applyWSOutcome(&primaryRecord, turn)

@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"net"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -90,7 +91,7 @@ func SafeUpstreamTarget(u *url.URL) string {
 		if n == 0 || err != nil {
 			return ""
 		}
-		host += ":" + port
+		host += ":" + strconv.FormatUint(n, 10)
 	}
 	return u.Scheme + "://" + host + targetPath(u.Path)
 }
@@ -120,6 +121,15 @@ func SetUpstreamTarget(ctx context.Context, u *url.URL) {
 	d := a.diagnostics
 	d.mu.Lock()
 	a.target = target
+	a.sse = false
+	if u != nil {
+		switch u.Scheme {
+		case "http", "https":
+			a.ws.UpstreamTransport = WSTransportHTTP
+		case "ws", "wss":
+			a.ws.UpstreamTransport = WSTransportWebSocket
+		}
+	}
 	d.mu.Unlock()
 }
 
@@ -129,18 +139,46 @@ func SetWebsocketTarget(ctx context.Context, raw string) {
 	}
 }
 
+// MarkHTTPResponse distinguishes an actual event stream from an HTTP
+// request that merely advertised an SSE preference.
+func MarkHTTPResponse(ctx context.Context, resp *http.Response) {
+	if ctx == nil || resp == nil {
+		return
+	}
+	kind, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	if !strings.EqualFold(strings.TrimSpace(kind), "text/event-stream") {
+		return
+	}
+	a, _ := executionBinding(ctx)
+	if a == nil || a.diagnostics == nil {
+		return
+	}
+	a.diagnostics.mu.Lock()
+	a.sse = a.ws.UpstreamTransport == WSTransportHTTP
+	a.diagnostics.mu.Unlock()
+}
+
 func DispatchedTarget(ctx context.Context) string {
+	target, _ := DispatchedEndpoint(ctx)
+	return target
+}
+
+// DispatchedEndpoint returns the observed destination and protocol for this attempt.
+func DispatchedEndpoint(ctx context.Context) (string, string) {
 	if ctx == nil {
-		return ""
+		return "", ""
 	}
 	a, _ := executionBinding(ctx)
 	if a == nil || a.diagnostics == nil || !a.dispatched.Load() {
-		return ""
+		return "", ""
 	}
 	if owner, ok := ctx.Value(requestExecutionDiagnosticsContextKey{}).(*RequestExecutionDiagnostics); ok && owner != a.diagnostics {
-		return ""
+		return "", ""
 	}
 	a.diagnostics.mu.Lock()
 	defer a.diagnostics.mu.Unlock()
-	return a.target
+	if a.sse {
+		return a.target, "sse"
+	}
+	return a.target, a.ws.UpstreamTransport.String()
 }

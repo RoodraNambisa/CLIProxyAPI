@@ -243,3 +243,32 @@ func BenchmarkUsageDetailSearch(b *testing.B) {
 		})
 	}
 }
+
+func TestDetailFilterAttemptTransport(t *testing.T) {
+	var trace coreusage.AttemptHistory
+	raw := `[{"number":1,"upstream_transport":"websocket","ws_recovery":"reconnected","ws_connection":"new","upstream_target":"wss://one.invalid/v1/responses"},{"number":2,"upstream_transport":"sse","ws_recovery":"fallback","upstream_target":"https://two.invalid/v1/responses"}]`
+	if err := json.Unmarshal([]byte(raw), &trace); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored coreusage.AttemptHistory
+	if err = json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	d := RequestDetail{AttemptDetails: &restored}
+	for _, filter := range []string{"websocket", "ws_recovery", "ws_fallback", "ws_reconnect", "target_switch", "upstream_ws", "upstream_sse"} {
+		if !ValidExecutionFilter(filter) || !d.matchesExecutionFilter(filter) {
+			t.Error("missing filter", filter)
+		}
+	}
+	if d.matchesExecutionFilter("upstream_http") {
+		t.Fatal("counted SSE as plain HTTP")
+	}
+	d = RequestDetail{UpstreamTransport: coreusage.TransportHTTP}
+	if !d.matchesExecutionFilter("upstream_http") || d.matchesExecutionFilter("upstream_sse") || d.matchesExecutionFilter("target_switch") {
+		t.Fatal("incorrect single transport")
+	}
+}

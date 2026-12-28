@@ -54,6 +54,10 @@ func doUpstreamHTTPRequest(client *http.Client, req *http.Request, logical []byt
 	}
 	response, err = client.Do(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	if response != nil {
+		if response.Request != nil && response.Request.URL != nil && response.Request.URL != req.URL {
+			executor.SetUpstreamTarget(ctx, response.Request.URL)
+		}
+		executor.MarkHTTPResponse(ctx, response)
 		mark()
 	}
 	return response, err
