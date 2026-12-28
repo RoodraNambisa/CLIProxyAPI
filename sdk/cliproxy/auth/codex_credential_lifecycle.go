@@ -432,10 +432,6 @@ func (a *Auth) CodexLifecycleAt(now time.Time) CodexCredentialLifecycle {
 			result.NextRefreshAfter = a.NextRefreshAfter
 		} else if _, dynamic := a.Runtime.(RefreshEvaluator); !dynamic {
 			expiry := result.AccessTokenExpiresAt
-			if authAccessToken(a) == "" {
-				// A grant-only record can still carry a scheduler deadline.
-				expiry, _ = expirationFromMap(a.Metadata)
-			}
 			if next, scheduled := nextRefreshForExpiration(now, a, expiry); scheduled && next.After(now) {
 				result.NextRefreshAfter = next
 			}

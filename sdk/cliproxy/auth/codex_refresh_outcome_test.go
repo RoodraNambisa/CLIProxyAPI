@@ -92,12 +92,19 @@ func TestCodexScheduleMatchesFutureChecks(t *testing.T) {
 		{"metadata", time.Hour, func(x *Auth) { x.LastRefreshedAt = time.Time{}; x.Metadata["last_refresh"] = now.Format(time.RFC3339) }},
 		{"near-expiry", 30 * time.Minute, func(x *Auth) { x.Metadata["expired"] = now.Add(90 * time.Minute).Format(time.RFC3339) }},
 		{"provider", 23 * time.Hour, func(x *Auth) { delete(x.Metadata, "refresh_interval_seconds"); x.Runtime = codexFixtureLead{} }},
-		{"grant-only", 30 * time.Minute, func(x *Auth) {
+		{"grant-only", 0, func(x *Auth) {
 			delete(x.Metadata, "access_token")
 			x.Metadata["expired"] = now.Add(90 * time.Minute).Format(time.RFC3339)
 		}},
 		{"backoff", 2 * time.Hour, func(x *Auth) { x.NextRefreshAfter = now.Add(2 * time.Hour) }},
-		{"due", 0, func(x *Auth) { x.LastRefreshedAt = now.Add(-2 * time.Hour) }},
+		{"due", 0, func(x *Auth) {
+			x.LastRefreshedAt = now.Add(-2 * time.Hour)
+			x.Metadata["last_refresh"] = x.LastRefreshedAt.Format(time.RFC3339)
+		}},
+		{"newer persisted value", time.Hour, func(x *Auth) {
+			x.LastRefreshedAt = now.Add(-2 * time.Hour)
+			x.Metadata["last_refresh"] = now.Format(time.RFC3339)
+		}},
 		{"expired", 0, func(x *Auth) { x.Metadata["expired"] = now.Add(-time.Second).Format(time.RFC3339) }},
 		{"disabled", 0, func(x *Auth) { x.Disabled = true; x.NextRefreshAfter = now.Add(time.Hour) }},
 		{"dynamic", 0, func(x *Auth) { x.Runtime = testRefreshEvaluator{} }},
@@ -110,6 +117,9 @@ func TestCodexScheduleMatchesFutureChecks(t *testing.T) {
 			actual := item.CodexLifecycleAt(now).NextRefreshAfter
 			if actual != item.CodexLifecycleAt(now).NextRefreshAfter || item.NextRefreshAfter != previous {
 				t.Fatal("diagnostics mutated scheduling")
+			}
+			if tc.name == "grant-only" && (!ok || !scheduled.Equal(now)) {
+				t.Fatal("stale expiry postponed missing access token")
 			}
 			if tc.delay == 0 {
 				if !actual.IsZero() {

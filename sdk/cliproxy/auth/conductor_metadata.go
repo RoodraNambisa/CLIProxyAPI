@@ -513,6 +513,7 @@ func carryForwardPreparedAuthRuntimeState(current, next *Auth) {
 	next.CreatedAt = current.CreatedAt
 	next.UpdatedAt = current.UpdatedAt
 	next.LastRefreshedAt = current.LastRefreshedAt
+	next.LastRefreshedAt = next.refreshTime()
 	next.NextRefreshAfter = current.NextRefreshAfter
 	next.NextRetryAfter = current.NextRetryAfter
 	next.CooldownScope = current.CooldownScope

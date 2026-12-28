@@ -20,6 +20,7 @@ type refreshDecision struct {
 }
 
 type refreshTiming struct {
+	missing                 bool
 	provider                string
 	runtime                 any
 	notBefore, last, expiry time.Time
@@ -27,10 +28,10 @@ type refreshTiming struct {
 }
 
 func expirationTiming(a *Auth, expiry time.Time) refreshTiming {
-	last := a.LastRefreshedAt
-	if last.IsZero() {
-		last, _ = authLastRefreshTimestamp(a)
+	if a.Provider == "codex" && a.CodexRefreshGrant() != "" && authAccessToken(a) == "" {
+		return refreshTiming{missing: true}
 	}
+	last := a.refreshTime()
 	return refreshTiming{provider: a.Provider, runtime: a.Runtime, last: last, expiry: expiry, preferred: authPreferredInterval(a)}
 }
 
@@ -56,10 +57,29 @@ func scheduleTiming(a *Auth, exec ProviderExecutor, now time.Time, interval time
 	return expirationTiming(a, expiry), true
 }
 
+// If the token was already inside its lead window at the last successful
+// refresh, the server may have capped expiry. Try halfway to expiry, with
+// a minimum interval bounded by both the lead and remaining lifetime.
+func (t refreshTiming) expiryDue(lead time.Duration) time.Time {
+	normal := t.expiry.Add(-lead)
+	if lead <= 0 || t.last.IsZero() || normal.After(t.last) || !t.last.Before(t.expiry) {
+		return normal
+	}
+	left := t.expiry.Sub(t.last)
+	return t.last.Add(min(left, max(left/2, min(lead, refreshIneffectiveBackoff))))
+}
+
 // Evaluate the provider's lead exactly once using the scheduler's clock.
 func (t refreshTiming) next(now time.Time) (time.Time, bool) {
 	if !t.notBefore.IsZero() {
 		return t.notBefore, true
+	}
+	// Imported metadata can contain a clock from a different machine.
+	if t.last.After(now) {
+		t.last = time.Time{}
+	}
+	if t.missing {
+		return now, true
 	}
 	var due time.Time
 	if t.preferred > 0 {
@@ -67,8 +87,10 @@ func (t refreshTiming) next(now time.Time) (time.Time, bool) {
 			return now, true
 		}
 		due = t.last.Add(t.preferred)
-		if !t.expiry.IsZero() && t.expiry.Add(-t.preferred).Before(due) {
-			due = t.expiry.Add(-t.preferred)
+		if !t.expiry.IsZero() {
+			if candidate := t.expiryDue(t.preferred); candidate.Before(due) {
+				due = candidate
+			}
 		}
 	} else {
 		lead := ProviderRefreshLead(t.provider, t.runtime)
@@ -76,7 +98,7 @@ func (t refreshTiming) next(now time.Time) (time.Time, bool) {
 			return time.Time{}, false
 		}
 		if !t.expiry.IsZero() {
-			due = t.expiry.Add(-*lead)
+			due = t.expiryDue(*lead)
 		} else if !t.last.IsZero() {
 			due = t.last.Add(*lead)
 		}

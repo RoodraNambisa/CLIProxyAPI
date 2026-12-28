@@ -68,6 +68,7 @@ func (m *Manager) writeCredential(ctx context.Context, a *Auth, op credentialOpe
 	if err := prepareAuthSettings(a); err != nil {
 		return nil, err
 	}
+	a.LastRefreshedAt = a.refreshTime()
 	a.requestRefreshFamilyID = ""
 	a.ID = strings.TrimSpace(a.ID)
 	if a.ID == "" {

@@ -671,8 +671,14 @@ func TestCodexRecoveryRefreshDiagnosticsAndNewGrant(t *testing.T) {
 			h.lifetime.workers.Wait()
 			current, _ := m.GetByID(auth.ID)
 			status := current.CodexLifecycleAt(time.Now())
-			if status.RequiresSignIn || status.RefreshError != nil || !status.NextRefreshAfter.IsZero() || status.RenewalState != "awaiting_first_renewal" || !current.LifecycleRefreshable() {
+			if status.RequiresSignIn || status.RefreshError != nil || !current.NextRefreshAfter.IsZero() || status.RenewalState != "awaiting_first_renewal" || !current.LifecycleRefreshable() {
 				t.Fatal("previous grant leaked into fresh login")
+			}
+			// The new login expires inside the lead window. Its next
+			// proactive check is independent of the cleared retry gate.
+			want := current.LastRefreshedAt.Add(status.AccessTokenExpiresAt.Sub(current.LastRefreshedAt) / 2)
+			if !status.NextRefreshAfter.Equal(want) {
+				t.Fatalf("fresh schedule %v, want %v", status.NextRefreshAfter, want)
 			}
 		})
 	}

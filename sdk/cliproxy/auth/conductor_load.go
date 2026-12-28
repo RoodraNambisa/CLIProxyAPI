@@ -178,6 +178,7 @@ func (m *Manager) prepareLoadedAuth(auth *Auth, previous map[string]loadAuthInst
 		loadedAuth.instanceState = nil
 		loadedAuth.instanceID = ""
 	}
+	loadedAuth.LastRefreshedAt = loadedAuth.refreshTime()
 	normalizeModelStates(loadedAuth)
 	if errRules := prepareAuthSettings(loadedAuth); errRules != nil {
 		log.WithError(errRules).Warn("auth: skipping credential with invalid local settings")
