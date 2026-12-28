@@ -109,6 +109,9 @@ type PayloadFilterRule = internalconfig.PayloadFilterRule
 type PayloadModelRule = internalconfig.PayloadModelRule
 
 const (
+	LiveMediaDirect                           = internalconfig.LiveMediaDirect
+	LiveMediaAuto                             = internalconfig.LiveMediaAuto
+	LiveMediaRelay                            = internalconfig.LiveMediaRelay
 	DefaultCodexLiveMediaMaxSessions          = internalconfig.DefaultCodexLiveMediaMaxSessions
 	MaxCodexLiveMediaSessions                 = internalconfig.MaxCodexLiveMediaSessions
 	DefaultCodexFingerprintMode               = internalconfig.DefaultCodexFingerprintMode

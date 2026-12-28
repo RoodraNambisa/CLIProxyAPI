@@ -152,9 +152,16 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 		return
 	}
 	meter := h.newSessionUsage(ctx, selected, lease.Model(), usage.TransportHTTP, true)
+	meter.rtc = webRTCUsage{mode: runtime.mode, relay: media != nil}
+	// A project session is billable at creation. Auto selects the relay up
+	// front rather than replaying a paid offer if attachment is unavailable.
+	if runtime.mode == config.LiveMediaAuto {
+		meter.rtc.fallback = "single_offer"
+	}
 	meter.delegation = payload.delegation
 	meter.video = usesLiveVideo([]byte(answer))
 	if media != nil {
+		meter.dataChannel = media.upToDown != nil
 		media.usage.Store(meter)
 		answer, err = media.AcceptUpstreamAnswer(ctx, answer)
 		if _, compatible := parseLiveSDP(answer, clientOffer); err != nil || !compatible {

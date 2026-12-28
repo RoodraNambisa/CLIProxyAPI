@@ -76,11 +76,35 @@ func TestCodexLiveMediaICEValidationDoesNotResolveOrExposeSecrets(t *testing.T) 
 	}
 }
 
+func TestCodexLiveMediaModePrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		mode   string
+		legacy bool
+		want   string
+	}{
+		{"", false, "direct"}, {"", true, "relay"}, {"auto", true, "auto"}, {"auto", false, "auto"}, {"direct", true, "direct"}, {"relay", false, "relay"},
+	} {
+		c := CodexLiveMediaRelayConfig{Mode: tc.mode, Enabled: tc.legacy}
+		if got := c.EffectiveMode(); got != tc.want {
+			t.Fatalf("mode %q with enabled=%t: got %q", tc.mode, tc.legacy, got)
+		}
+		b, err := yaml.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result CodexLiveMediaRelayConfig
+		if err := yaml.Unmarshal(b, &result); err != nil || result.EffectiveMode() != tc.want {
+			t.Fatalf("round trip %q: %v", tc.mode, err)
+		}
+	}
+}
+
 func TestCodexLiveMediaStrictYAMLAndJSON(t *testing.T) {
 	for _, field := range []struct {
 		name      string
 		good, bad []string
 	}{
+		{"mode", []string{`"direct"`, `"auto"`, `"relay"`, "null"}, []string{`"other"`, `"AUTO"`, "true", "0", "[]"}},
 		{"enabled", []string{"true", "false", "null"}, []string{`"true"`, "yes", "1", "[]"}},
 		{"disable-private-remote-ips", []string{"false", "true"}, []string{`"false"`, "no", "1"}},
 		{"max-sessions", []string{"0", "32", "2147483647", "null"}, []string{"-1", "2147483648", "9223372036854775808", "1.5", `"32"`}},
@@ -145,13 +169,14 @@ func TestCodexLiveMediaCloneSaveInheritanceAndSecretRedaction(t *testing.T) {
 		if errJSON != nil || strings.Contains(string(public), "secret-fixture") || strings.Contains(string(public), "user-fixture") {
 			t.Fatal("public JSON exposed ICE authentication")
 		}
+		cfg.Codex.LiveMediaRelay.Mode = LiveMediaAuto
 		cfg.Codex.LiveMediaRelay.Enabled = false
 		cfg.Codex.LiveMediaRelay.MaxSessions = 0
 		if errSave := SaveConfigPreserveComments(path, cfg); errSave != nil {
 			t.Fatal(errSave)
 		}
 		got, errLoad := LoadConfig(path)
-		if errLoad != nil || got.Codex.LiveMediaRelay.Enabled || got.Codex.LiveMediaRelay.MaxSessions != 0 || got.Codex.LiveMediaRelay.ICEServers[0].Credential != "secret-fixture" {
+		if errLoad != nil || got.Codex.LiveMediaRelay.EffectiveMode() != LiveMediaAuto || got.Codex.LiveMediaRelay.Enabled || got.Codex.LiveMediaRelay.MaxSessions != 0 || got.Codex.LiveMediaRelay.ICEServers[0].Credential != "secret-fixture" {
 			t.Fatalf("%s lost explicit values/secret after reload", shape)
 		}
 		saved, errRead := os.ReadFile(path)

@@ -70,6 +70,7 @@ type configResponse struct {
 	GoogleUltraSupported                      bool   `json:"google-ultra-supported"`
 	GoogleUltraConfigured                     bool   `json:"google-ultra-configured"`
 	MediaSettingsSupported                    bool   `json:"media-settings-supported"`
+	WebRTCModesSupported                      bool   `json:"webrtc-modes-supported"`
 	NetworkSettingsSupported                  bool   `json:"network-settings-supported"`
 	ClientIPCheckSupported                    bool   `json:"client-ip-check-supported"`
 	APIManagementSupported                    bool   `json:"api-credential-management-supported"`
@@ -162,6 +163,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		GoogleUltraSupported:                      !h.sentinelOnly,
 		GoogleUltraConfigured:                     !h.sentinelOnly && googleultra.IsConfigured(cfg),
 		MediaSettingsSupported:                    !h.sentinelOnly,
+		WebRTCModesSupported:                      !h.sentinelOnly,
 		NetworkSettingsSupported:                  !h.sentinelOnly,
 		ClientIPCheckSupported:                    !h.sentinelOnly,
 		APIManagementSupported:                    true,

@@ -1,6 +1,7 @@
 package live
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 	"strings"
@@ -39,6 +40,11 @@ func (h *Handler) HandleHangup(c *gin.Context) {
 	}
 	if !h.calls.beginHangup(call) {
 		r.fail(c, nil, nil, http.StatusConflict, "Realtime hangup is already in progress", "invalid_request_error", "realtime_hangup_in_progress", nil, nil)
+		return
+	}
+	if call.control != nil && (len(body) == 0 || bytes.Equal(bytes.TrimSpace(body), []byte("{}"))) && call.control.gracefulHangup(r.ctx) {
+		h.calls.finishHangup(call, true)
+		c.Status(http.StatusNoContent)
 		return
 	}
 	status, payload, headers, errHangup := h.hangupCall(r.ctx, call.lease, id, body, c.Request.Header)

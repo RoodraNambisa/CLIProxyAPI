@@ -1275,7 +1275,12 @@ xai:
 #   # Shared WebRTC relay for Codex and opt-in public Live sessions.
 #   # Changes apply to new sessions; established sessions retain their configuration.
 #   live-media-relay:
-#     enabled: false
+#     # direct: peer-to-peer media. auto: attach Codex OAuth control before
+#     # answering, then try relay only after confirmed cleanup if unavailable.
+#     # Project API keys use one relayed offer in auto to avoid duplicate billing.
+#     # relay: always use this server for media. Prepare UDP and ICE first.
+#     # Without mode, the legacy enabled flag applies (false/direct, true/relay).
+#     mode: auto
 #     # Per-session H.264 upstream limit in kbps (0 = 4000, or 64-100000).
 #     max-video-kbps: 4000
 #     # 0 inherits 32; otherwise 1..2147483647. Invalid values reject config saves.

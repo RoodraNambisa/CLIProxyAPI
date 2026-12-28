@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -62,8 +63,20 @@ func (h *Handler) HandleCall(c *gin.Context) {
 	}
 	setup := nativeCallSetup{handler: h, lease: lease}
 	defer setup.release()
+	if r.mode == config.LiveMediaAuto {
+		setup.reservation = h.calls.reserve()
+		if setup.reservation == nil {
+			r.fail(c, nil, nil, http.StatusServiceUnavailable, "Realtime call registry is at capacity", "server_error", "realtime_media_capacity", nil, nil)
+			return
+		}
+	}
 	selected := lease.CloneAuth()
-	payload, ok := setup.prepareOffer(c, r, offer.payload, offer.sdp, selected)
+	setup.relay = r.mode == config.LiveMediaRelay
+	if r.mode == config.LiveMediaAuto && c.GetHeader("OpenAI-Alpha") != "" && c.GetHeader("OpenAI-Alpha") != realtimeAlphaV2 {
+		setup.relay = true
+		setup.fallback = "protocol"
+	}
+	payload, ok := setup.prepareOffer(c, r, offer.payload, selected)
 	if !ok {
 		return
 	}
@@ -77,7 +90,23 @@ func (h *Handler) HandleCall(c *gin.Context) {
 	if response == nil {
 		return
 	}
+	if r.mode == config.LiveMediaAuto && !setup.relay {
+		if !setup.chooseControl(c, r, headers) {
+			return
+		}
+		if setup.relay {
+			relayPayload, ok := setup.relayOffer(c, r, payload, selected)
+			if !ok {
+				return
+			}
+			response, answer = setup.exchange(c, r, relayPayload, headers.Clone())
+			if response == nil {
+				return
+			}
+		}
+	}
 	meter := h.newSessionUsage(r.ctx, selected, payload.model, usage.TransportHTTP, false)
+	meter.rtc = webRTCUsage{mode: r.mode, relay: setup.media != nil, automatic: setup.control != nil, fallback: setup.fallback}
 	meter.video = usesLiveVideo(answer)
 	if media := setup.media; media != nil {
 		meter.dataChannel = media.upToDown != nil
@@ -89,18 +118,23 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		}
 		answer = []byte(sdp)
 	}
-	call := &liveCall{id: setup.allocatedID, owner: offer.owner, lease: lease, secretPrincipal: offer.secretPrincipal, usage: meter}
+	call := &liveCall{control: setup.control, id: setup.allocatedID, owner: offer.owner, lease: lease, secretPrincipal: offer.secretPrincipal, usage: meter}
 	if !setup.publish(c, r, call, headers) {
 		return
 	}
-	if !writeRealtimeAnswer(c, r, call.id, response, answer, setup.media != nil) && h.calls.detach(call, true) {
-		setup.retained = false
+	if !writeRealtimeAnswer(c, r, call.id, response, answer, setup.media != nil) {
+		if h.calls.detach(call, true) {
+			setup.retained = false
+		}
+		return
+	}
+	if call.control != nil {
+		call.control.start(h.calls, call)
 	}
 }
 
 type realtimeOffer struct {
 	payload         callPayload
-	sdp             string
 	owner           callOwner
 	secretPrincipal string
 }
@@ -145,15 +179,7 @@ func (r *liveRequest) parseRealtimeOffer(c *gin.Context) (realtimeOffer, bool) {
 	if payload.model == "" {
 		payload.model = defaultCallModel(c.GetHeader("OpenAI-Alpha"))
 	}
-	clientOffer := ""
-	if r.media != nil {
-		clientOffer, errPayload = payload.mediaOffer()
-		if errPayload != nil {
-			r.fail(c, errPayload, nil, http.StatusBadRequest, errPayload.Error(), "invalid_request_error", "invalid_realtime_request", nil, nil)
-			return realtimeOffer{}, false
-		}
-	}
-	return realtimeOffer{payload: payload, sdp: clientOffer, owner: owner, secretPrincipal: secretPrincipal}, true
+	return realtimeOffer{payload: payload, owner: owner, secretPrincipal: secretPrincipal}, true
 }
 
 // Local to HandleCall. No session or async cleanup closure may keep the
@@ -164,11 +190,19 @@ type nativeCallSetup struct {
 	media       *pionMediaSession
 	allocatedID string
 	retained    bool
+	relay       bool
+	reservation *callReservation
+	control     *autoControl
+	fallback    string
 }
 
 func (s *nativeCallSetup) release() {
 	if s.retained {
 		return
+	}
+	s.control.stop()
+	if s.reservation != nil {
+		s.reservation.release()
 	}
 	_ = s.media.Close()
 	if s.allocatedID != "" {
@@ -178,7 +212,7 @@ func (s *nativeCallSetup) release() {
 	}
 }
 
-func (s *nativeCallSetup) prepareOffer(c *gin.Context, r *liveRequest, payload callPayload, clientOffer string, selected *auth.Auth) (callPayload, bool) {
+func (s *nativeCallSetup) prepareOffer(c *gin.Context, r *liveRequest, payload callPayload, selected *auth.Auth) (callPayload, bool) {
 	lease := s.lease
 	payload, errPayload := payload.withModel(lease.Model())
 	if errPayload != nil {
@@ -189,40 +223,51 @@ func (s *nativeCallSetup) prepareOffer(c *gin.Context, r *liveRequest, payload c
 		r.fail(c, errPayload, nil, status, "Failed to encode realtime call request", "invalid_request_error", "invalid_realtime_request", nil, nil)
 		return callPayload{}, false
 	}
-	if r.media != nil {
-		proxyURL := selected.EffectiveProxyURL()
-		if proxyURL == "" {
-			proxyURL = r.mediaProxyURL
+	if !s.relay {
+		return payload, true
+	}
+	return s.relayOffer(c, r, payload, selected)
+}
+
+func (s *nativeCallSetup) relayOffer(c *gin.Context, r *liveRequest, payload callPayload, selected *auth.Auth) (callPayload, bool) {
+	lease := s.lease
+	clientOffer, err := payload.mediaOffer()
+	if err != nil {
+		r.fail(c, err, nil, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_realtime_request", nil, nil)
+		return callPayload{}, false
+	}
+	proxyURL := selected.EffectiveProxyURL()
+	if proxyURL == "" {
+		proxyURL = r.mediaProxyURL
+	}
+	var offer string
+	var errMedia error
+	// Keep legacy voice-only negotiation unchanged. Offers with a video
+	// section use the same bounded H.264 relay as public Live sessions.
+	if strings.Contains(clientOffer, "\nm=video ") {
+		s.media, offer, errMedia = r.media.NewLiveSession(r.ctx, lease.Context(), clientOffer, proxyURL, r.maxVideoKbps)
+	} else {
+		s.media, offer, errMedia = r.media.NewSession(r.ctx, lease.Context(), clientOffer, proxyURL)
+	}
+	if errMedia != nil {
+		status, kind, code := http.StatusServiceUnavailable, "server_error", "realtime_media_unavailable"
+		if errors.Is(errMedia, errMediaInvalidOffer) {
+			status, kind, code = http.StatusBadRequest, "invalid_request_error", "invalid_realtime_request"
 		}
-		var offer string
-		var errMedia error
-		// Keep legacy voice-only negotiation unchanged. Offers with a video
-		// section use the same bounded H.264 relay as public Live sessions.
-		if strings.Contains(clientOffer, "\nm=video ") {
-			s.media, offer, errMedia = r.media.NewLiveSession(r.ctx, lease.Context(), clientOffer, proxyURL, r.maxVideoKbps)
-		} else {
-			s.media, offer, errMedia = r.media.NewSession(r.ctx, lease.Context(), clientOffer, proxyURL)
+		if errors.Is(errMedia, errMediaCapacity) {
+			code = "realtime_media_capacity"
 		}
-		if errMedia != nil {
-			status, kind, code := http.StatusServiceUnavailable, "server_error", "realtime_media_unavailable"
-			if errors.Is(errMedia, errMediaInvalidOffer) {
-				status, kind, code = http.StatusBadRequest, "invalid_request_error", "invalid_realtime_request"
-			}
-			if errors.Is(errMedia, errMediaCapacity) {
-				code = "realtime_media_capacity"
-			}
-			r.fail(c, errMedia, nil, status, "Realtime media setup failed", kind, code, nil, nil)
-			return callPayload{}, false
+		r.fail(c, errMedia, nil, status, "Realtime media setup failed", kind, code, nil, nil)
+		return callPayload{}, false
+	}
+	payload, errPayload := payload.withMediaOffer(offer)
+	if errPayload != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(errPayload, errCallBodyTooLarge) {
+			status = http.StatusRequestEntityTooLarge
 		}
-		payload, errPayload = payload.withMediaOffer(offer)
-		if errPayload != nil {
-			status := http.StatusInternalServerError
-			if errors.Is(errPayload, errCallBodyTooLarge) {
-				status = http.StatusRequestEntityTooLarge
-			}
-			r.fail(c, errPayload, nil, status, "Failed to encode realtime media offer", "server_error", "realtime_media_unavailable", nil, nil)
-			return callPayload{}, false
-		}
+		r.fail(c, errPayload, nil, status, "Failed to encode realtime media offer", "server_error", "realtime_media_unavailable", nil, nil)
+		return callPayload{}, false
 	}
 	return payload, true
 }
@@ -247,6 +292,12 @@ func (s *nativeCallSetup) exchange(c *gin.Context, r *liveRequest, payload callP
 	if response != nil && response.StatusCode >= 200 && response.StatusCode < 300 {
 		// Do not retain the upstream Location header for the entire session.
 		s.allocatedID = strings.Clone(callIDFromLocation(response.Header.Get("Location")))
+		if s.allocatedID != "" && s.reservation != nil && !s.reservation.holdID(s.allocatedID) {
+			s.allocatedID = ""
+			closeRealtimeResponse(response)
+			r.fail(c, errCallIDConflict, nil, http.StatusServiceUnavailable, "Realtime call could not be reserved", "server_error", "realtime_setup_unavailable", nil, nil)
+			return nil, nil
+		}
 	}
 	if errRequest != nil || response == nil || response.Body == nil {
 		closeRealtimeResponse(response)
@@ -279,11 +330,17 @@ func (s *nativeCallSetup) publish(c *gin.Context, r *liveRequest, call *liveCall
 	case realtimeAlphaV2:
 		call.alpha = realtimeAlphaV2
 	}
-	publish := func() error { return h.calls.put(call) }
+	register := func() error {
+		if s.reservation != nil {
+			return s.reservation.publish(call)
+		}
+		return h.calls.put(call)
+	}
+	publish := register
 	if media != nil {
 		call.mediaDone = media.ctx.Done()
 		call.onClose = func() { _ = media.Close() }
-		publish = func() error { return media.Commit(func() error { return h.calls.put(call) }) }
+		publish = func() error { return media.Commit(register) }
 	}
 	if errCommit := r.commitWith(publish); errCommit != nil {
 		if errors.Is(errCommit, errCallIDConflict) {

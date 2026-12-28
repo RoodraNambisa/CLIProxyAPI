@@ -58,37 +58,43 @@ func relayWebsockets(ctx context.Context, downstream, upstream *websocket.Conn, 
 	workers.Go(func() { cancel(copyWebsocket(upstream, downstream, nil, cancel, capture, true)) })
 	workers.Go(func() { cancel(copyWebsocket(downstream, upstream, activity, cancel, capture, false)) })
 	if keepalive > 0 {
-		workers.Go(func() {
-			timer := time.NewTimer(keepalive)
-			defer timer.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-activity:
-					timer.Reset(keepalive)
-				case <-timer.C:
-					select {
-					case <-activity:
-						timer.Reset(keepalive)
-						continue
-					default:
-					}
-					if errPing := downstream.WriteControl(websocket.PingMessage, nil, time.Time{}); errPing != nil {
-						cancel(errPing)
-						return
-					}
-					timer.Reset(keepalive)
-				}
-			}
-		})
+		workers.Go(func() { websocketHeartbeat(ctx, cancel, downstream, activity, keepalive) })
 	}
 	workers.Wait()
 	capture.close(context.Cause(ctx))
 	return context.Cause(ctx)
 }
 
-func copyWebsocket(destination, source *websocket.Conn, activity chan<- struct{}, cancel context.CancelCauseFunc, capture *realtimeCapture, toUpstream bool) error {
+func websocketHeartbeat(ctx context.Context, cancel context.CancelCauseFunc, downstream *websocket.Conn, activity <-chan struct{}, keepalive time.Duration) {
+	timer := time.NewTimer(keepalive)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-activity:
+			timer.Reset(keepalive)
+		case <-timer.C:
+			select {
+			case <-activity:
+				timer.Reset(keepalive)
+				continue
+			default:
+			}
+			if errPing := downstream.WriteControl(websocket.PingMessage, nil, time.Time{}); errPing != nil {
+				cancel(errPing)
+				return
+			}
+			timer.Reset(keepalive)
+		}
+	}
+}
+
+type websocketWriter interface {
+	NextWriter(int) (io.WriteCloser, error)
+}
+
+func copyWebsocket(destination websocketWriter, source *websocket.Conn, activity chan<- struct{}, cancel context.CancelCauseFunc, capture *realtimeCapture, toUpstream bool) error {
 	var meter *sessionUsage
 	if !toUpstream && capture != nil {
 		meter = capture.usage

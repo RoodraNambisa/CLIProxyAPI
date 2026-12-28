@@ -30,6 +30,7 @@ type sessionUsage struct {
 	delegation     string
 	project, video bool
 	dataChannel    bool
+	rtc            webRTCUsage
 	dual           atomic.Bool
 	closed         atomic.Bool // Trusted terminal event, independent of metering and publication.
 
@@ -231,6 +232,9 @@ func (s *sessionUsage) resolveDuration() {
 }
 
 func (s *sessionUsage) publish(r usage.Record, now time.Time) bool {
+	if r.Media != nil && s.rtc.mode != "" {
+		s.rtc.annotate(r.Media, s.closed.Load())
+	}
 	r.Latency = now.Sub(r.RequestedAt)
 	r.Auxiliary = r.Auxiliary || s.primary
 	if len(s.pending) != 0 || !s.manager.TryPublish(s.ctx, r) {

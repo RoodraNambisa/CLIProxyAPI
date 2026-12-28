@@ -104,6 +104,7 @@
 | 场景 | 边界 |
 | --- | --- |
 | 连接存活 | Codex WebSocket 和 `internal/wsrelay` 使用各自的会话存活检查 |
+| [WebRTC 自动连接](../internal/client/codex/live/auto_setup.go) | 单次控制握手最多 6 秒，暂时性失败间隔 250 毫秒再尝试一次。改走中继前最多等 5 秒确认原通话关闭。调用方主动挂断时，先给结束事件最多 1.5 秒。这些时限不限制通话时长 |
 | 管理 API 与工具 | 管理 API 调用和 `cmd/fetch_antigravity_models` 保留各自的超时 |
 | 图片 | `images.codex-request-timeout-seconds` 和 `images.chatgpt-web.request-timeout-seconds` 默认关闭。启用后在一次逻辑请求内由重试、多图聚合共享，取消操作只影响请求自身 |
 | Web 图片准备 | `images.chatgpt-web.bootstrap-timeout-seconds` 只约束首页 GET 的准备、重定向及响应读取，包含在逻辑预算内。该阶段使用独立连接，不可触发图片重复提交 |
@@ -119,6 +120,7 @@
 | Web 账号信息刷新 | [账号访问](../internal/runtime/executor/chatgpt_web_account_info_access.go)、[待处理队列](../internal/runtime/executor/chatgpt_web_pending.go)、[就绪队列](../internal/runtime/executor/chatgpt_web_ready_queue.go)、[延迟队列](../internal/runtime/executor/chatgpt_web_delayed_queue.go) | 任务只在原管理实例与存储版本内可见。执行前和写回时核对账号身份。就绪和等待队列移除失效条目。延迟队列同步更新堆、任务索引、账号索引与容量。保留触发策略的优先级，同级任务按到期时间和入队顺序选取。见[顺序与容量测试](../internal/runtime/executor/chatgpt_web_delayed_queue_test.go) |
 | 会话与缓存 | [服务会话](../internal/runtime/executor/session_runtime.go)、[调用方历史](../internal/runtime/executor/helps/client_sessions.go)、[工具配对](../sdk/api/handlers/openai/responses_tool_registry.go) | 同一服务替换执行器时保留会话，由服务结束时释放。测试两个实例使用相同凭证名与会话 ID，确认内容、取消与资源回收互不影响 |
 | 会话别名与回放 | [路由所有者](../sdk/cliproxy/auth/routing_snapshot.go)、[别名表](../internal/cache/codex_identity_alias.go)、[回放存储](../internal/runtime/executor/helps/codex_reasoning_replay_store.go) | 同一管理器跨选择器、HTTP、WebSocket 使用相同映射。独立执行环境持有各自的别名表。别名空闲一小时后失效，每个实例最多 10 万条、字符串合计 64 MiB。回放内容由服务会话另行管理。关闭时清空两类数据并拒绝迟到的写入，见[跨实例回归](../internal/runtime/executor/codex_alias_owner_test.go) |
+| WebRTC 会话 | [通话登记](../internal/client/codex/live/sessions.go)、[控制连接](../internal/client/codex/live/auto_control.go)、[计量](../internal/client/codex/live/usage.go) | 发布前保留通话 ID 和容量，发布后由通话对象持有凭证租约。控制连接只有一个读取者。已交付 SDP 后只重连同一通话，最多恢复两次。用量仅采信上游事件，按会话去重。项目 API Key 入口只提交一次 |
 | 并发凭证准备 | [请求准备](../sdk/cliproxy/auth/conductor_prepare.go)、[请求刷新](../sdk/cliproxy/auth/conductor_request_refresh.go) | 同一凭证可以复用准备或刷新操作。多个调用方拿到结果后各自持有副本，使用本次请求选中的代理绑定。不得在共享结果上写入代理、元数据或执行状态 |
 | 凭证写入 | [注册和更新](../sdk/cliproxy/auth/conductor_registration.go)、[持久化](../sdk/cliproxy/auth/conductor_persistence.go)、[发布](../sdk/cliproxy/auth/credential_publication.go) | 先按身份串行化并核对版本，再写入凭证和填充顺序。两步都完成后才在同一把锁内更新主表与索引。释放写锁后才能调用外部钩子。删除重建、过期回调和第二步失败都要单独测试 |
 | 删除与恢复 | [删除入口](../sdk/cliproxy/auth/conductor_delete.go)、[删除事务](../sdk/cliproxy/auth/credential_removal.go)、[关联来源检查](../sdk/cliproxy/auth/chatgpt_web_dependencies_reservations.go) | 选择删除方式之前先锁定目标。区分执行前拒绝、已提交、已回滚和不确定。清理在删除和依赖锁释放后通知观察者。对同名替换、回调异常与回滚后的重新选择分别验证 |

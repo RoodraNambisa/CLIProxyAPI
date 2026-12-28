@@ -26,10 +26,27 @@ multimedia:
 codex:
   live-enabled: false
   live-media-relay:
-    enabled: false
+    mode: auto
     max-sessions: 32
     max-video-kbps: 4000
 ```
+
+### WebRTC 媒体传输策略
+
+在「配置面板 → Codex → WebRTC 媒体传输」选择策略。保存后只影响新通话，现有通话继续使用建连时的凭证与策略。普通 Responses 和直接使用 WebSocket 的语音、转写及翻译不受影响。
+
+| `codex.live-media-relay.mode` | Codex OAuth | 项目 API Key |
+| --- | --- | --- |
+| `direct` 直连 | 客户端直接与上游传输媒体，可自行通过 CPA 加入控制连接 | CPA 只处理信令 |
+| `auto` 自动 | 优先直连，CPA 主动接收上游用量。控制通道不可用时按下述条件尝试中继 | 建连时就选中继，只提交一次计费请求 |
+| `relay` 中继 | CPA 转发媒体和事件 | CPA 转发媒体和已协商的事件通道 |
+
+显式模式优先。未填、留空或为 `null` 时沿用旧字段 `enabled`，值为 `true` 时使用中继，其余情况默认直连。其他模式值会导致配置校验失败。旧服务不认识 `mode`，使用前请确认面板显示三个选项。切换版本前核对旧字段的取值。
+
+- **建连前**。使用自动或中继时，先确认中继的 UDP 端口、公网地址、容量及 ICE 设置可用。直连会让媒体服务看到客户端网络出口。控制连接也可能收到转写或其他事件，请按数据处理要求选择。自动采集无需开启请求抓取。
+- **选择路径**。Codex 的 `quicksilver=v2` 通话取得上游 ID 后，CPA 在交付 SDP 前连接该通话的控制通道并等待 `session.started`。暂时性连接错误最多重试一次。仍然不可用时，只有成功挂断原通话才会使用同一凭证重新协商一次中继。无法确认清理时返回 `realtime_cleanup_unconfirmed`。原始建连失败、认证拒绝、限流、客户端取消均不会通过重新创建通话绕过。显式指定其他控制协议时直接采用中继。
+- **通话中**。同一调用方随后加入时共享控制连接。控制通道中断后只尝试重连原通话，不重放已经发送的命令。客户端拿到 SDP 后，CPA 无法单方面将媒体改走中继。若信令成功但 ICE 或 DTLS 无法连通，请在客户端结束旧通话后用中继重新发起。
+- **项目渠道**。公开 Live 的[控制接口](https://developers.openai.com/api/docs/guides/realtime-server-controls)与 Codex OAuth 不同，且新建项目会话可能产生[初始化费用](https://developers.openai.com/api/docs/guides/voice-latency-cost?api=live#webrtc-initialization-charges)。自动模式直接使用中继，避免因第二次提交重复计费。需要直连时选择 `direct`。
 
 ## 原生 Responses 视频
 
@@ -191,10 +208,12 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 | 转写 WebSocket | 按条目与内容序号去重，累加转写完成事件的 `usage.seconds`。 |
 | 翻译 WebSocket | 优先采用上游结算时长。缺少上报时按已转发的 PCM16 输入字节数估算，每秒 48,000 字节。 |
 | Realtime WebSocket | 上游 `response.done` 的实际用量。每轮按响应 ID 去重，后续轮次继续累计用量。 |
-| Codex OAuth WebRTC 直连 | 客户端同时建立经过 CPA 的控制连接时，可从该连接读取用量。仅有 SDP 信令且媒体和事件都直连时，CPA 看不到结算事件。 |
+| Codex OAuth WebRTC 直连 | 自动模式由 CPA 建立控制连接。选择直连且只有 SDP 经过 CPA 时，CPA 看不到结算事件。 |
 | WebRTC 中继 | 可读取上游数据通道中的用量。与控制连接共享去重状态。项目 Live 直连时 CPA 只处理建连信令。 |
 
-Live 直连时，请在建连后用同一 CPA 调用密钥接入 `/v1/live/{call_id}`，保持控制连接直到结算。结束前通过事件通道发送 `{"type":"session.close"}`，等到 `session.closed` 再挂断。直接断开或只调用挂断接口可能丢失 `usage.audio_duration_ms`。也可在创建通话前启用媒体中继。建连成功和 HTTP 耗时无法证明音频消耗，未收到结算的历史记录保留未知。
+请求明细分别显示策略、实际媒体路径、控制连接来源、重连次数及适用的中继或用量缺失原因。媒体路径表示协商结果，只有实际音视频收发才能验证通话质量。控制连接成功也不能保证上游一定返回用量。
+
+选择直连时，可用同一 CPA 密钥接入 `/v1/live/{call_id}`。建议通过事件通道发送 `{"type":"session.close"}`，等到 `session.closed` 再挂断。自动直连时，CPA 收到已授权的空挂断请求后也会先尝试通过控制连接结束通话。若没有及时收到结束事件，再走原挂断接口。断网或强制关停仍可能丢失结算。保留可用的累计快照，缺少计量依据时显示未知，不按 HTTP 耗时推算，也不会将旧记录补成零。
 
 对话模型在会话结束时优先采用上游实报 Token。两个通道同时存在时，时长结算最多延后 500 毫秒等待乱序 Token 报告，释放通话时立即结算。已结算的时长不再叠加迟到的 Token。仅收到部分时长或视频时长未知时会标为部分可计算。没有可用计量事件时显示未知。单帧超过 256 KiB 时跳过计量采样，原始帧继续转发。每通话最多跟踪 8192 个响应，队列积压持续到通话结束或达到跟踪上限时，统计可能不全，服务端会记录告警。
 

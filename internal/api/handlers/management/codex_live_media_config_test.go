@@ -15,7 +15,7 @@ import (
 
 func TestGetConfigCodexMediaRetainsPublicFieldsAndHidesICESecrets(t *testing.T) {
 	cfg := &config.Config{Codex: config.CodexConfig{LiveMediaRelay: config.CodexLiveMediaRelayConfig{
-		Enabled: true, MaxSessions: 32,
+		Mode: config.LiveMediaAuto, Enabled: true, MaxSessions: 32,
 		ICEServers: []config.CodexLiveICEServer{{URLs: []string{"turn:fixture.invalid"}, Username: "user-fixture", Credential: "secret-fixture"}},
 	}}}
 	h := NewHandlerWithoutConfigFilePath(cfg, nil)
@@ -25,6 +25,15 @@ func TestGetConfigCodexMediaRetainsPublicFieldsAndHidesICESecrets(t *testing.T) 
 	h.GetConfig(c)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "turn:fixture.invalid") {
 		t.Fatalf("media config GET failed: %d", w.Code)
+	}
+	var got struct {
+		Modes bool `json:"webrtc-modes-supported"`
+		Codex struct {
+			Relay config.CodexLiveMediaRelayConfig `json:"live-media-relay"`
+		} `json:"codex"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !got.Modes || got.Codex.Relay.EffectiveMode() != config.LiveMediaAuto {
+		t.Fatal("configuration did not advertise the active transport policy")
 	}
 	if strings.Contains(w.Body.String(), "secret-fixture") || strings.Contains(w.Body.String(), "user-fixture") {
 		t.Fatal("media config JSON exposed ICE credentials")

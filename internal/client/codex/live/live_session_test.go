@@ -149,12 +149,13 @@ func enableCodexProjectFixture(cfg *config.Config) {
 func TestPublicLiveHTTPWebRTCLoopback(t *testing.T) {
 	for _, tc := range []struct {
 		provider string
-		relay    bool
+		mode     string
 	}{
-		{"live-fixture", false}, {"live-fixture", true}, {"codex", false}, {"codex", true},
+		{"live-fixture", "direct"}, {"live-fixture", "relay"}, {"live-fixture", "auto"},
+		{"codex", "direct"}, {"codex", "relay"}, {"codex", "auto"},
 	} {
-		relay := tc.relay
-		t.Run(tc.provider+"/"+map[bool]string{false: "direct", true: "relay"}[relay], func(t *testing.T) {
+		relay := tc.mode != config.LiveMediaDirect
+		t.Run(tc.provider+"/"+tc.mode, func(t *testing.T) {
 			client := localMediaPeer(t, localVideoAPI(t, "1"))
 			audio := localMediaTrack(t, client)
 			video, _ := localVideoTrack(t, client, "1")
@@ -205,6 +206,7 @@ func TestPublicLiveHTTPWebRTCLoopback(t *testing.T) {
 				reply, _ := marshalLiveSession(map[string]string{"id": opaque, "client_secret": "redact-me"}, answer)
 				_, _ = w.Write(reply)
 			}, func(cfg *config.Config) {
+				cfg.Codex.LiveMediaRelay.Mode = tc.mode
 				if tc.provider == "codex" {
 					enableCodexProjectFixture(cfg)
 				}
@@ -285,6 +287,9 @@ func TestPublicLiveHTTPWebRTCLoopback(t *testing.T) {
 				r.AuthIndex == "" || r.Provider != tc.provider || r.Source == "synthetic-project" ||
 				r.Media == nil || !r.Media.Project || r.Media.Kind != "live" || r.Media.VideoSeconds != 0 {
 				t.Fatal("incorrect project attribution or inferred video duration")
+			}
+			if r.Media.WebRTCMode != tc.mode || (r.Media.WebRTCTransport == "relay") != relay || (r.Media.WebRTCFallback == "single_offer") != (tc.mode == "auto") {
+				t.Fatal("incorrect project media route evidence")
 			}
 			if relay && (r.Media.Status != "partial" || r.Media.Seconds != 8.8 || r.Media.ActiveSeconds != 8.8) ||
 				!relay && (r.Media.Status != "unknown" || r.Media.Seconds != 0) {

@@ -87,6 +87,9 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 	if r.capture.current != nil {
 		defer r.capture.setupFailed(c.Writer)
 	}
+	if call.control != nil && call.control.serve(c, r, relayCtx, call) {
+		return
+	}
 	upstream, response, errDial := call.lease.DialSessionWebsocket(relayCtx, h.sidebandURL(c, id, requestHeaders.Get("OpenAI-Alpha")), requestHeaders, websocket.Subprotocols(c.Request))
 	if errDial != nil {
 		status := realtimeErrorStatus(errDial, http.StatusBadGateway)
@@ -128,6 +131,7 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 		return
 	}
 	r.capture.upgraded(headers)
+	call.usage.clientJoined()
 	r.capture.usage = call.usage
 	_ = relayWebsockets(relayCtx, downstream, upstream, r.keepalive, &r.capture)
 }

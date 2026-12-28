@@ -39,6 +39,7 @@ func requestCallOwner(c *gin.Context) (callOwner, bool) {
 }
 
 type liveCall struct {
+	control         *autoControl
 	usage           *sessionUsage
 	mediaDone       <-chan struct{}
 	alpha           string
@@ -52,6 +53,7 @@ type liveCall struct {
 
 func (s *liveCall) close() {
 	s.once.Do(func() {
+		s.control.stop()
 		if s.onClose != nil {
 			s.onClose()
 		}
@@ -73,13 +75,14 @@ type callEntry struct {
 // callStore never replaces a call with the same ID. A timer or retirement
 // callback may remove only its exact entry, not a later call reusing the ID.
 type callStore struct {
-	mu          sync.Mutex
-	entries     map[string]*callEntry
-	rollingBack map[string]struct{}
-	closed      bool
-	lifetime    time.Duration
-	capacity    int
-	reserved    int
+	mu      sync.Mutex
+	entries map[string]*callEntry
+	// In-flight cleanup and automatic setup both exclude duplicate IDs.
+	heldIDs  map[string]struct{}
+	closed   bool
+	lifetime time.Duration
+	capacity int
+	reserved int
 }
 
 func newCallStore() *callStore {
@@ -90,7 +93,8 @@ func newCallStore() *callStore {
 // Pending and published calls share the same capacity across hot reloads.
 type callReservation struct {
 	store   *callStore
-	pending bool // protected by store.mu
+	pending bool   // protected by store.mu
+	id      string // reserved while checking the control channel
 }
 
 func (s *callStore) reserve() *callReservation {
@@ -103,10 +107,34 @@ func (s *callStore) reserve() *callReservation {
 	return &callReservation{store: s, pending: true}
 }
 
+// holdID excludes calls that might otherwise attach to or roll back another
+// owner's sideband. No entry is visible to downstream callers during setup.
+func (r *callReservation) holdID(id string) bool {
+	s := r.store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !r.pending || s.closed || s.entries[id] != nil {
+		return false
+	}
+	if _, busy := s.heldIDs[id]; busy {
+		return false
+	}
+	if s.heldIDs == nil {
+		s.heldIDs = make(map[string]struct{})
+	}
+	if r.id != "" {
+		delete(s.heldIDs, r.id)
+	}
+	r.id = id
+	s.heldIDs[id] = struct{}{}
+	return true
+}
+
 func (r *callReservation) release() {
 	r.store.mu.Lock()
 	defer r.store.mu.Unlock()
 	if r.pending {
+		delete(r.store.heldIDs, r.id)
 		r.pending = false
 		r.store.reserved--
 	}
@@ -118,6 +146,7 @@ func (r *callReservation) publish(call *liveCall) error {
 	if !r.pending {
 		return context.Canceled
 	}
+	delete(r.store.heldIDs, r.id)
 	r.pending = false
 	r.store.reserved--
 	return r.store.putLocked(call)
@@ -139,7 +168,7 @@ func (s *callStore) putLocked(call *liveCall) error {
 	if errCtx := context.Cause(call.lease.Context()); errCtx != nil {
 		return errCtx
 	}
-	if _, pending := s.rollingBack[call.id]; pending || s.entries[call.id] != nil {
+	if _, pending := s.heldIDs[call.id]; pending || s.entries[call.id] != nil {
 		return errCallIDConflict
 	}
 	if len(s.entries)+s.reserved >= s.capacity {
@@ -161,20 +190,20 @@ func (s *callStore) beginRollback(id string) bool {
 	if s.closed || s.entries[id] != nil {
 		return false
 	}
-	if _, pending := s.rollingBack[id]; pending {
+	if _, pending := s.heldIDs[id]; pending {
 		return false
 	}
-	if s.rollingBack == nil {
-		s.rollingBack = make(map[string]struct{})
+	if s.heldIDs == nil {
+		s.heldIDs = make(map[string]struct{})
 	}
-	s.rollingBack[id] = struct{}{}
+	s.heldIDs[id] = struct{}{}
 	return true
 }
 
 func (s *callStore) finishRollback(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.rollingBack, id)
+	delete(s.heldIDs, id)
 }
 
 // find and claim authenticate ownership before revealing busy state. Hangup
@@ -345,6 +374,7 @@ func (s *callStore) detach(call *liveCall, rollback bool) bool {
 	entry.timer.Stop()
 	entry.stop()
 	if rollback {
+		call.control.stop()
 		call.usage.finish()
 	}
 	return true

@@ -23,6 +23,7 @@ import (
 type handlerRuntime struct {
 	base          *handlers.BaseAPIHandler
 	keepalive     time.Duration
+	mode          string
 	media         *pionMediaRelay
 	mediaError    error
 	mediaProxyURL string
@@ -95,10 +96,11 @@ func (h *Handler) UpdateConfig(cfg *config.Config) {
 	runtime := &handlerRuntime{
 		base:          handlers.NewBaseAPIHandlers(&cfg.SDKConfig, h.manager),
 		keepalive:     handlers.StreamingKeepAliveInterval(&cfg.SDKConfig),
+		mode:          cfg.Codex.LiveMediaRelay.EffectiveMode(),
 		mediaProxyURL: cfg.ProxyURL,
 		maxVideoKbps:  cfg.Codex.LiveMediaRelay.MaxVideoKbps,
 	}
-	if cfg.Codex.LiveMediaRelay.Enabled {
+	if runtime.mode != config.LiveMediaDirect {
 		// Factory construction opens no sockets. Capacity belongs to the handler,
 		// so publishing a new configuration cannot reset active session usage.
 		runtime.media, runtime.mediaError = newPionMediaRelay(cfg.Codex.LiveMediaRelay, &h.mediaLimiter)

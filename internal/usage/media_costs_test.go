@@ -160,6 +160,30 @@ func TestMediaCostRetireRepriceAndRestore(t *testing.T) {
 	}
 }
 
+func TestMediaWebRTCEvidenceSnapshot(t *testing.T) {
+	stats := NewRequestStatistics()
+	m := core.MediaUsage{Kind: "live", Status: "reported", Seconds: 4.4, WebRTCMode: "auto", WebRTCTransport: "direct", WebRTCControl: "shared", WebRTCReconnects: 1}
+	stats.Record(t.Context(), core.Record{Model: "gpt-live-1.2", APIKey: "fixture", Media: &m})
+	data, err := json.Marshal(stats.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot StatisticsSnapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	restored := NewRequestStatistics()
+	restored.MergeSnapshot(snapshot)
+	rows := restored.Details(DetailQuery{}).Items
+	if len(rows) != 1 || rows[0].Media == nil || *rows[0].Media != m {
+		t.Fatal("media diagnostics lost on restore")
+	}
+	result := restored.Costs(CostQuery{Prices: mediaPriceFixture()}).Total
+	if result.AmountMicros != 3667 {
+		t.Fatalf("transport evidence changed billing: %d", result.AmountMicros)
+	}
+}
+
 func TestMediaSnapshotOwnershipAndLegacy(t *testing.T) {
 	stats := NewRequestStatistics()
 	m := &core.MediaUsage{Kind: "live", Status: "reported", Seconds: 60}

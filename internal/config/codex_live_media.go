@@ -13,11 +13,18 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const (
+	LiveMediaDirect = "direct"
+	LiveMediaAuto   = "auto"
+	LiveMediaRelay  = "relay"
+)
+
 const DefaultCodexLiveMediaMaxSessions = 32
 const MaxCodexLiveMediaSessions = math.MaxInt32
 
 // CodexLiveMediaRelayConfig applies to newly created WebRTC media sessions.
 type CodexLiveMediaRelayConfig struct {
+	Mode                    string               `yaml:"mode,omitempty" json:"mode,omitempty"`
 	MaxVideoKbps            int                  `yaml:"max-video-kbps" json:"max-video-kbps"`
 	Enabled                 bool                 `yaml:"enabled" json:"enabled"`
 	MaxSessions             int                  `yaml:"max-sessions" json:"max-sessions"`
@@ -35,6 +42,17 @@ type CodexLiveICEServer struct {
 	Credential string   `yaml:"credential" json:"-"`
 }
 
+// EffectiveMode keeps the previous behavior until a strategy is explicitly selected.
+func (c CodexLiveMediaRelayConfig) EffectiveMode() string {
+	if c.Mode != "" {
+		return c.Mode
+	}
+	if c.Enabled {
+		return LiveMediaRelay
+	}
+	return LiveMediaDirect
+}
+
 func (c CodexLiveMediaRelayConfig) EffectiveMaxSessions() int {
 	if c.MaxSessions > 0 {
 		return c.MaxSessions
@@ -48,6 +66,11 @@ func (c CodexLiveMediaRelayConfig) Validate() error {
 
 func (c CodexLiveMediaRelayConfig) validate(requireICECredentials bool) error {
 	const path = "codex.live-media-relay"
+	switch c.EffectiveMode() {
+	case LiveMediaDirect, LiveMediaAuto, LiveMediaRelay:
+	default:
+		return fmt.Errorf("%s.mode must be direct, auto or relay", path)
+	}
 	if c.MaxVideoKbps != 0 && (c.MaxVideoKbps < 64 || c.MaxVideoKbps > 100000) {
 		return fmt.Errorf("%s.max-video-kbps must be 0 or between 64 and 100000", path)
 	}
@@ -175,7 +198,7 @@ func validateCodexLiveMediaMapping(node *yaml.Node) error {
 		return errors.New("codex.live-media-relay must be an object")
 	}
 	for _, field := range []struct{ name, tag string }{
-		{"enabled", "!!bool"}, {"disable-private-remote-ips", "!!bool"},
+		{"mode", "!!str"}, {"enabled", "!!bool"}, {"disable-private-remote-ips", "!!bool"},
 		{"max-video-kbps", "!!int"}, {"max-sessions", "!!int"}, {"udp-port-min", "!!int"}, {"udp-port-max", "!!int"}, {"public-ip", "!!str"},
 	} {
 		value, err := credentialYAMLField(node, field.name, make(map[*yaml.Node]bool))

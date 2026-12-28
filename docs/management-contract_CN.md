@@ -4,6 +4,12 @@
 
 持久实例 ID 跟随配置目录。嵌入多个相互独立的服务时，请使用不同目录。没有配置路径、记录无效或无法持久化时，各管理实例独立生成临时 ID，重载配置不会改变它。携带其他实例 ID 的操作在进入业务处理前返回 409。
 
+## WebRTC 传输策略
+
+`GET /config` 的 `webrtc-modes-supported: true` 表示支持 `codex.live-media-relay.mode`。取值为 `direct`、`auto`、`relay`。没有声明能力时，面板保留旧版 `enabled` 开关，不写入新策略。保存原始 YAML 时也要检查目标服务的能力，未修改策略的旧文件可以继续编辑。
+
+请求明细中 `media_usage` 的可选字段 `webrtc_mode`、`webrtc_transport` 和 `webrtc_control` 分别表示配置、协商的媒体路径和控制来源。存在重连、中继降级或计量缺口时，读取 `webrtc_reconnects`、`webrtc_fallback` 和 `webrtc_gap`。用量证据仍以 `status` 为准。旧记录未提供的字段不从当前配置推断。
+
 ## 变更范围
 
 - 有操作名的接口按对应 OpenAPI 文档维护。保留已有的操作名、状态码、响应字段类型、缺省行为和脱敏语义。变更时优先增加可选字段和明确的能力声明。客户端在收到支持标记后才使用新功能。

@@ -281,7 +281,11 @@ func TestSessionUsageOAuthWebRTCLoopback(t *testing.T) {
 					}
 					return
 				}
-				if r.Media == nil || *r.Media != (usage.MediaUsage{Kind: "live", Status: "reported", ActiveSeconds: 8.8, Seconds: 8.8}) ||
+				mode := config.LiveMediaDirect
+				if relay {
+					mode = config.LiveMediaRelay
+				}
+				if r.Media == nil || *r.Media != (usage.MediaUsage{Kind: "live", Status: "reported", ActiveSeconds: 8.8, Seconds: 8.8, WebRTCMode: mode, WebRTCTransport: mode, WebRTCControl: "client"}) ||
 					r.Auxiliary || r.Detail != (usage.Detail{}) || r.Model != model || r.AuthID != id || r.APIKey != "fixture-caller" {
 					t.Fatal("WebRTC did not retain upstream model and millisecond usage")
 				}
