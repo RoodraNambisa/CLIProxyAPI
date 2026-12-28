@@ -11,6 +11,7 @@ import (
 
 type cliOptions struct {
 	configPath         string
+	checkConfig        bool
 	sentinelSolverOnly bool
 	service            serviceOptions
 	credentials        credentialCommand
@@ -36,6 +37,7 @@ func parseServerFlags(flags *flag.FlagSet, argv []string) (cliOptions, error) {
 	}
 	flags.BoolVar(&credentials.noBrowser, "no-browser", false, "Don't open browser automatically for OAuth")
 	flags.IntVar(&credentials.callbackPort, "oauth-callback-port", 0, "Override OAuth callback port (defaults to provider-specific port)")
+	flags.BoolVar(&opts.checkConfig, "check-config", false, "Validate a local configuration file and exit without starting services")
 	flags.StringVar(&opts.configPath, "config", DefaultConfigPath, "Configure File Path")
 	flags.StringVar(&credentials.vertexImport, "vertex-import", "", "Import Vertex service account key JSON file")
 	flags.StringVar(&credentials.vertexImportPrefix, "vertex-import-prefix", "", "Prefix for Vertex model namespacing (use with -vertex-import)")
@@ -53,6 +55,19 @@ func parseServerFlags(flags *flag.FlagSet, argv []string) (cliOptions, error) {
 	}
 	if err := deprecatedGeminiCLIFlagsError(flags); err != nil {
 		return cliOptions{}, err
+	}
+
+	if opts.checkConfig {
+		conflict := flags.NArg() != 0
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name != "check-config" && f.Name != "config" {
+				conflict = true
+			}
+		})
+		if conflict {
+			return cliOptions{}, errors.New("-check-config accepts only -config")
+		}
+		return opts, nil
 	}
 
 	// Import takes precedence over all logins. Multiple login flags use the

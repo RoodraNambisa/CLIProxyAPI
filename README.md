@@ -18,6 +18,8 @@ CLIProxyAPI 为命令行工具、应用和 SDK 提供兼容 OpenAI、Gemini、Cl
 | 查看用量 | `usage-statistics-enabled` 控制统计。默认最多保留 [100 万条明细](docs/management-console_CN.md#内存明细与累计费用)，淘汰时保留累计量。历史恢复和写盘默认关闭，由 `usage-statistics-persistence-enabled` 控制 |
 | 核对费用和排查请求 | [模型价格](docs/usage-model-prices_CN.md)说明分类计费与估算。可用[临时请求抓取](docs/log-management_CN.md)排查转发，不需要开启文件日志 |
 
+修改本地配置后，可用 `./cli-proxy-api -check-config -config data/config.yaml` [只读检查配置](docs/engineering_CN.md#本地检查)。
+
 ## 图片生成与编辑
 
 - `POST /v1/images/generations` 根据提示生成图片。

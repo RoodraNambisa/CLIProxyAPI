@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -36,7 +37,6 @@ func init() {
 }
 
 func main() {
-	helps.EnableServerTransportPools()
 	fmt.Printf("CLIProxyAPI Version: %s, Commit: %s, BuiltAt: %s\n", buildinfo.Version, buildinfo.Commit, buildinfo.BuildDate)
 
 	opts, err := parseServerFlags(flag.CommandLine, os.Args)
@@ -49,6 +49,16 @@ func main() {
 		log.Errorf("failed to get working directory: %v", errWorkDir)
 		return
 	}
+	if opts.checkConfig {
+		if opts.configPath == "" {
+			opts.configPath = resolveDefaultConfigPath(wd)
+		}
+		// Keep startup diagnostics (which can contain input values) out of
+		// the read-only command. Only this standalone process changes logs.
+		log.SetOutput(io.Discard)
+		os.Exit(checkLocalConfig(opts.configPath, os.Stdout, os.Stderr))
+	}
+	helps.EnableServerTransportPools()
 	if errLoad := godotenv.Load(filepath.Join(wd, ".env")); errLoad != nil && !errors.Is(errLoad, os.ErrNotExist) {
 		log.WithError(errLoad).Warn("failed to load .env file")
 	}
