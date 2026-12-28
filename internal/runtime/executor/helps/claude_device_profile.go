@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	defaultClaudeVersion                   = "2.1.351"
+	defaultClaudeVersion                   = "2.1.354"
 	defaultClaudeFingerprintUserAgent      = "claude-cli/" + defaultClaudeVersion + " (external, cli)"
 	defaultClaudeFingerprintPackageVersion = "0.128.0"
 	defaultClaudeFingerprintRuntimeVersion = "v26.12.1"
@@ -255,6 +255,18 @@ type profileChoice struct {
 	local, hasCandidate bool
 }
 
+// ClaudeMinimumPatch applies only to the supported native metadata line.
+func ClaudeMinimumPatch(cfg *config.Config) int {
+	if cfg != nil {
+		if raw, ok := strings.CutPrefix(strings.TrimSpace(cfg.ClaudeHeaderDefaults.MinNativeVersion), "2.1."); ok {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 && strconv.Itoa(n) == raw {
+				return n
+			}
+		}
+	}
+	return 321
+}
+
 func prepareProfile(auth *cliproxyauth.Auth, apiKey string, headers http.Header, cfg *config.Config) profileChoice {
 	cacheKey := claudeDeviceProfileCacheKey(auth, apiKey)
 	baseline := defaultClaudeDeviceProfile(cfg)
@@ -263,8 +275,12 @@ func prepareProfile(auth *cliproxyauth.Auth, apiKey string, headers http.Header,
 		candidate = pinClaudeDeviceProfilePlatform(candidate, baseline)
 		// Keep the software version and entrypoint paired with this request's
 		// original body. Request-specific UA fields must not enter the shared cache.
-		if _, _, ok := claudeCodeClient(candidate.UserAgent); ok {
+		if _, _, ok := claudeCodeClient(candidate.UserAgent, ClaudeMinimumPatch(cfg)); ok {
 			return profileChoice{candidate: candidate, local: true}
+		}
+		// Retain the pre-native profile cache for older configured baselines.
+		if (baseline.version.patch >= 321 || ClaudeMinimumPatch(cfg) != 321) && claudeCodeClientPattern.MatchString(candidate.UserAgent) {
+			return profileChoice{candidate: baseline, local: true}
 		}
 	}
 	if hasCandidate && !shouldUpgradeClaudeDeviceProfile(candidate, baseline) {
@@ -312,7 +328,7 @@ func ApplyClaudeDeviceProfileHeaders(r *http.Request, profile ClaudeDeviceProfil
 	r.Header.Set("X-Stainless-Arch", profile.Arch)
 }
 
-// DefaultClaudeVersion returns the version string (e.g. "2.1.351") from the
+// DefaultClaudeVersion returns the version string (e.g. "2.1.354") from the
 // current baseline device profile. It extracts the version from the User-Agent.
 func DefaultClaudeVersion(cfg *config.Config) string {
 	profile := defaultClaudeDeviceProfile(cfg)
@@ -353,7 +369,7 @@ func ApplyClaudeLegacyDeviceHeaders(r *http.Request, ginHeaders http.Header, cfg
 	if ginHeaders != nil {
 		clientUA = strings.TrimSpace(ginHeaders.Get("User-Agent"))
 	}
-	if isClaudeCodeClient(clientUA) {
+	if _, _, ok := claudeCodeClient(clientUA, ClaudeMinimumPatch(cfg)); ok || (isClaudeCodeClient(clientUA) && (!claudeCodeClientPattern.MatchString(clientUA) || profile.version.patch < 321 && ClaudeMinimumPatch(cfg) == 321)) {
 		r.Header.Set("User-Agent", clientUA)
 		return
 	}

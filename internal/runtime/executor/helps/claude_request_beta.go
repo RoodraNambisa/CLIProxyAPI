@@ -50,7 +50,7 @@ func (r ClaudeRequest) BetaHeader(oauth, countTokens bool) string {
 	}
 	add("interleaved-thinking-2025-05-14")
 	if defaults {
-		if entrypoint, _, ok := claudeCodeClient(r.Headers.Get("User-Agent")); ok && entrypoint == "cli" && !countTokens {
+		if entrypoint, _, ok := claudeCodeClient(r.Headers.Get("User-Agent"), r.MinimumPatch); ok && entrypoint == "cli" && !countTokens {
 			add("redact-thinking-2026-02-12")
 		}
 		add("context-management-2025-06-27")

@@ -18,7 +18,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestClaude351BaselineAndClientVersions(t *testing.T) {
+func TestClaudeBaselineAndClientVersions(t *testing.T) {
 	resetClaudeDeviceProfileCache()
 	t.Cleanup(resetClaudeDeviceProfileCache)
 	stabilize := true
@@ -36,8 +36,8 @@ func TestClaude351BaselineAndClientVersions(t *testing.T) {
 	}
 	req := newClaudeHeaderTestRequest(t, nil)
 	applyClaudeHeaders(req, auth, "fixture", false, nil, cfg)
-	assertClaudeFingerprint(t, req.Header, "claude-cli/2.1.351 (external, cli)", "0.128.0", "v26.12.1", "MacOS", "arm64")
-	if got := helps.DefaultClaudeVersion(cfg); got != "2.1.351" {
+	assertClaudeFingerprint(t, req.Header, "claude-cli/2.1.354 (external, cli)", "0.128.0", "v26.12.1", "MacOS", "arm64")
+	if got := helps.DefaultClaudeVersion(cfg); got != "2.1.354" {
 		t.Errorf("default version = %q", got)
 	}
 	cfg.ClaudeHeaderDefaults.UserAgent = "claude-cli/2.1.330 (external, sdk-cli)"
@@ -156,5 +156,25 @@ func TestClaude351AcrossOperations(t *testing.T) {
 				t.Fatalf("expected one %s request and an unmodified caller body", op)
 			}
 		})
+	}
+}
+
+func TestClaudeNativeVersionFloor(t *testing.T) {
+	const userAgent = "claude-cli/2.1.351 (external, cli)"
+	headers := http.Header{"User-Agent": {userAgent}}
+	for _, stable := range []bool{true, false} {
+		cfg := &config.Config{ClaudeHeaderDefaults: config.ClaudeHeaderDefaults{StabilizeDeviceProfile: &stable, UserAgent: "claude-cli/2.1.354 (external, cli)"}}
+		for _, floor := range []string{"2.1.351", "2.1.352", "2.1.354-dev", "2.2.1", "2.1.321", ""} {
+			cfg.ClaudeHeaderDefaults.MinNativeVersion = floor
+			req := newClaudeHeaderTestRequest(t, headers)
+			applyClaudeHeaders(req, &coreauth.Auth{ID: t.Name()}, "fixture", false, nil, cfg)
+			want := userAgent
+			if floor == "2.1.352" {
+				want = cfg.ClaudeHeaderDefaults.UserAgent
+			}
+			if req.Header.Get("User-Agent") != want {
+				t.Errorf("%t %s: %s", stable, floor, req.Header.Get("User-Agent"))
+			}
+		}
 	}
 }

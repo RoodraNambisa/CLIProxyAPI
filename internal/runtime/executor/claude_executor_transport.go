@@ -373,6 +373,7 @@ func (e *ClaudeExecutor) applyClaudeHeaders(r *http.Request, auth *cliproxyauth.
 	if request == nil {
 		request = &helps.ClaudeRequest{Headers: helps.ClaudeRequestHeaders(r.Context())}
 	}
+	request.MinimumPatch = helps.ClaudeMinimumPatch(cfg)
 	incoming := request.Headers
 	stabilizeDeviceProfile := helps.ClaudeDeviceProfileStabilizationEnabled(cfg)
 	var deviceProfile helps.ClaudeDeviceProfile

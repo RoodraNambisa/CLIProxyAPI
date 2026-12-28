@@ -14,9 +14,10 @@ import (
 // ClaudeRequest carries caller headers and the final payload after body betas
 // have been lifted. It is never retained between requests.
 type ClaudeRequest struct {
-	Headers http.Header
-	Body    []byte
-	Betas   []string
+	MinimumPatch int
+	Headers      http.Header
+	Body         []byte
+	Betas        []string
 }
 
 // ClaudeRequestHeaders also supports SDK callers without a Gin request.
@@ -46,14 +47,17 @@ func ClaudeRequestHeaders(ctx context.Context, fallback ...http.Header) http.Hea
 
 var claudeCodeClientPattern = regexp.MustCompile(`^claude-cli/2\.1\.([1-9][0-9]*) \(external, *(cli|sdk-cli|sdk-ts|claude-vscode)(?:, *[a-zA-Z0-9_-]+/[^\s,()]+)*\)$`)
 
-// The 2.1.351 protocol still accepts 2.1.321 and later patches on this line.
-func claudeCodeClient(ua string) (entrypoint string, patch int, ok bool) {
+// The 2.1 protocol keeps native metadata local to the current request.
+func claudeCodeClient(ua string, minimum int) (entrypoint string, patch int, ok bool) {
 	match := claudeCodeClientPattern.FindStringSubmatch(ua)
 	if match == nil {
 		return "", 0, false
 	}
 	patch, err := strconv.Atoi(match[1])
-	return match[2], patch, err == nil && patch >= 321
+	if minimum <= 0 {
+		minimum = 321
+	}
+	return match[2], patch, err == nil && patch >= minimum
 }
 
 // Check the optional entrypoint in the JSON-encoded user_id without changing
@@ -100,7 +104,7 @@ func (r ClaudeRequest) ForwardRequestClass(dst http.Header) {
 		return
 	}
 	ua := r.Headers.Get("User-Agent")
-	entrypoint, patch, ok := claudeCodeClient(ua)
+	entrypoint, patch, ok := claudeCodeClient(ua, r.MinimumPatch)
 	if !ok || ua != dst.Get("User-Agent") || !r.matchesClientMetadata(entrypoint) {
 		return
 	}

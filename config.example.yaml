@@ -1187,7 +1187,10 @@ xai:
 # while user-agent/package-version/runtime-version seed a software fingerprint that can
 # still upgrade to newer official Claude client versions.
 # claude-header-defaults:
-#   user-agent: "claude-cli/2.1.351 (external, cli)"
+#   user-agent: "claude-cli/2.1.354 (external, cli)"
+#   # Optional inclusive 2.1.x floor for native request metadata. Invalid values
+#   # use 2.1.321. Applies to new requests after reload, independently of the UA.
+#   min-native-version: "2.1.321"
 #   package-version: "0.128.0"
 #   runtime-version: "v26.12.1"
 #   os: "MacOS"
