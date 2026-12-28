@@ -136,6 +136,9 @@ func TestUsageAttemptDetailsWithLocalCodex(t *testing.T) {
 				t.Fatalf("got %d logical records", len(rows))
 			}
 			row := rows[0]
+			if row.UpstreamTarget != server.URL+"/responses" {
+				t.Errorf("target = %q", row.UpstreamTarget)
+			}
 			h := row.AttemptDetails
 			if int(row.Execution.Attempts) != tc.requests || row.Execution.CredentialSwitches != uint16(credentials-1) || row.Failed != tc.failure {
 				t.Fatalf("wrong attempts or outcome: %+v", row.Execution)
@@ -155,6 +158,9 @@ func TestUsageAttemptDetailsWithLocalCodex(t *testing.T) {
 			}
 			for n := range h.Len() {
 				step := h.At(n)
+				if step.UpstreamTarget != server.URL+"/responses" {
+					t.Errorf("attempt %d target = %q", n, step.UpstreamTarget)
+				}
 				want := "failed"
 				if !failed && n+1 == tc.requests {
 					want = "success"

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -91,6 +92,9 @@ func (h *Handler) HandleProjectLiveWebsocket(c *gin.Context) {
 		return
 	}
 	meter := h.newSessionUsage(ctx, selected, start.model, usage.TransportWebSocket, true)
+	if target, ok := liveSessionURL(selected.Attributes["base_url"]); ok {
+		meter.target("ws" + strings.TrimPrefix(target, "http"))
+	}
 	meter.delegation = bound
 	defer meter.finish()
 	ack := requestProjectStart(ctx, peer, upstream, body, start.eventID)

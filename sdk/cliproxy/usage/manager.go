@@ -26,6 +26,7 @@ type Record struct {
 	ImageAggregation ImageAggregation
 	Persistent       PersistentInfo  `json:"persistent,omitzero"`
 	Execution        ExecutionInfo   `json:"execution,omitzero"`
+	UpstreamTarget   string          `json:"upstream_target,omitempty"`
 	AttemptDetails   *AttemptHistory `json:"attempt_details,omitempty"`
 
 	Provider             string

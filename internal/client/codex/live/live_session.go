@@ -172,6 +172,7 @@ func (h *Handler) exchangeLive(c *gin.Context, ctx context.Context, session *pro
 		return
 	}
 	meter := h.newSessionUsage(ctx, selected, payload.model, usage.TransportHTTP, true)
+	meter.target(target)
 	meter.rtc = webRTCUsage{mode: runtime.mode, relay: media != nil}
 	if runtime.mode == config.LiveMediaAuto && !automatic {
 		meter.rtc.fallback = "single_offer"

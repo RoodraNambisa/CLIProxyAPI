@@ -363,6 +363,7 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		r.executionDiagnostics.ClearFailureForAttempt(ctx)
 	}
 	primaryRecord := r.buildUsageRecord(ctx, r.model, detail, failed, true)
+	primaryRecord.UpstreamTarget = cliproxyexecutor.DispatchedTarget(ctx)
 	if primaryRecord.Execution.ClientTransport == usage.WSTransportWebSocket {
 		if turn := cliproxyexecutor.WebsocketTurnFromContext(ctx); turn != nil {
 			applyWSOutcome(&primaryRecord, turn)

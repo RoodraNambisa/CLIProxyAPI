@@ -3,6 +3,7 @@ package usage
 import (
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
 
@@ -171,6 +172,7 @@ func comparableTier(raw string) string {
 // Keep the evidence of a real deadline in the same UTC range as the client.
 // An out-of-range timestamp from an imported snapshot is not evidence.
 func (d *RequestDetail) normalizeImportedEvidence() {
+	d.UpstreamTarget = executor.UpstreamTarget(d.UpstreamTarget)
 	if d.AttemptDetails != nil {
 		last := d.AttemptDetails.Len() - 1
 		if last < 1 || d.AttemptDetails.At(last).Number != d.Execution.Attempts {

@@ -106,6 +106,7 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		}
 	}
 	meter := h.newSessionUsage(r.ctx, selected, payload.model, usage.TransportHTTP, false)
+	meter.target(h.callURL)
 	meter.rtc = webRTCUsage{mode: r.mode, relay: setup.media != nil, automatic: setup.control != nil, fallback: setup.fallback}
 	meter.video = usesLiveVideo(answer)
 	if media := setup.media; media != nil {

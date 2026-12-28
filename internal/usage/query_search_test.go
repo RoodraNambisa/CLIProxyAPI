@@ -39,19 +39,19 @@ func TestDetailSearchUnicodeSubstrings(t *testing.T) {
 
 func TestDetailSearchFieldsAndRetryIndexes(t *testing.T) {
 	var attempts coreusage.AttemptHistory
-	if err := json.Unmarshal([]byte(`[{"number":1,"auth_index":"fedcba9876543210","outcome":"failed"},{"number":2,"auth_index":"0123456789abcdef","outcome":"success"}]`), &attempts); err != nil {
+	if err := json.Unmarshal([]byte(`[{"number":1,"auth_index":"fedcba9876543210","outcome":"failed","upstream_target":"https://origin.example.invalid/tenant/v1/responses?api_key=untrusted"},{"number":2,"auth_index":"0123456789abcdef","outcome":"success"}]`), &attempts); err != nil {
 		t.Fatal(err)
 	}
 	d := RequestDetail{
 		CorrelationIDs: coreusage.CorrelationIDs{SessionID: "thread-56", ParentSessionID: "parent-17", ClientRequestID: "Client-81"},
-		RequestID:      "CPA-97", UpstreamRequestID: "REMOTE-33", AttemptDetails: &attempts,
+		RequestID:      "CPA-97", UpstreamRequestID: "REMOTE-33", AttemptDetails: &attempts, UpstreamTarget: "wss://final.example.invalid/v1/responses",
 		ImageAggregation: coreusage.ImageAggregation{BatchID: "batch-48"},
 		AuthIndex:        "0123456789abcdef", Source: "Archive+5@example.invalid", SourceIsAccount: true,
 		ClientIP: "192.0.2.91", RequestMethod: "POST", RequestPath: "/v1/responses",
 		ResponseModel: "resolved-77", ErrorCode: "http_429", ErrorType: "too_many",
 		ErrorMessage: "untrusted-message", ErrorResponse: "untrusted-payload",
 	}
-	for _, term := range []string{" thread-5 ", "PARENT-17", "client-81", "cpa-9", "remote-3", "BATCH-4",
+	for _, term := range []string{" thread-5 ", "origin.example", "FINAL.EXAMPLE", "PARENT-17", "client-81", "cpa-9", "remote-3", "BATCH-4",
 		"89ABCDEF", "FEDCBA98", "ARCHIVE+5@", "192.0.2.9", "post", "/V1/RESP", "resolved-7", "HTTP_429", "TOO_MANY",
 		"request-08", "南京", "大阪", "cluster-z", "••••ABC2", "caller-id"} {
 		s := NewDetailSearch(term)

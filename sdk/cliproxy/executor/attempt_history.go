@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -13,6 +14,7 @@ const maxAttemptDetails = 16
 // AttemptDetail describes one observed dispatch. A nil DurationMS means the
 // end of the attempt was not observed. Zero is a measured sub-millisecond call.
 type AttemptDetail struct {
+	UpstreamTarget     string `json:"upstream_target,omitempty"`
 	Number             uint16 `json:"number"`
 	AuthIndex          string `json:"auth_index,omitempty"`
 	DurationMS         *int64 `json:"duration_ms,omitempty"`
@@ -79,6 +81,11 @@ func (h AttemptHistory) MarshalJSON() ([]byte, error) {
 			b = append(b, r.index[:]...)
 			b = append(b, '"')
 		}
+		if r.target != "" {
+			b = append(b, `,"upstream_target":"`...)
+			b = append(b, r.target...)
+			b = append(b, '"')
+		}
 		if r.ms >= 0 {
 			b = append(b, `,"duration_ms":`...)
 			b = strconv.AppendInt(b, r.ms, 10)
@@ -126,6 +133,7 @@ func (h *AttemptHistory) UnmarshalJSON(data []byte) error {
 			return nil
 		}
 		entries[n] = newAttemptResult(v)
+		entries[n].target = UpstreamTarget(v.UpstreamTarget)
 		n++
 	}
 	if token, err := decoder.Token(); err != nil || token != json.Delim(']') || n < 2 {
@@ -141,6 +149,7 @@ func (h *AttemptHistory) UnmarshalJSON(data []byte) error {
 // Keep no pointers into provider strings, auth objects or response buffers.
 // Unknown codes are rendered using only a validated HTTP status.
 type attemptResult struct {
+	target                   string
 	index                    [16]byte
 	ms                       int64 // Negative only when no duration was observed.
 	number, status, upstream uint16
@@ -211,7 +220,7 @@ func validAttemptIndex(s string) bool {
 }
 
 func (r attemptResult) detail() AttemptDetail {
-	v := AttemptDetail{Number: r.number, StatusCode: int(r.status), UpstreamStatusCode: int(r.upstream)}
+	v := AttemptDetail{UpstreamTarget: r.target, Number: r.number, StatusCode: int(r.status), UpstreamStatusCode: int(r.upstream)}
 	if r.index[0] != 0 {
 		v.AuthIndex = string(r.index[:])
 	}
@@ -248,7 +257,7 @@ type attemptTrace struct {
 	history *AttemptHistory
 }
 
-func (t *attemptTrace) finish(number uint16, index string, failed bool, status, upstream int, code string) *AttemptHistory {
+func (t *attemptTrace) finish(number uint16, index string, failed bool, status, upstream int, code, target string) *AttemptHistory {
 	previous := t.first
 	if h := t.history; h != nil {
 		previous = h.entries[len(h.entries)-1]
@@ -261,6 +270,7 @@ func (t *attemptTrace) finish(number uint16, index string, failed bool, status, 
 		v.Outcome = "failed"
 	}
 	r := newAttemptResult(v)
+	r.target = target
 	if previous.number == number {
 		// The manager may observe a stream error before the reporter. Fill
 		// missing evidence only, without moving the original finish time.
@@ -287,6 +297,9 @@ func (r attemptResult) supplement(other attemptResult) attemptResult {
 	}
 	if r.index[0] == 0 {
 		r.index = other.index
+	}
+	if r.target == "" {
+		r.target = other.target
 	}
 	if r.status == 0 {
 		r.status = other.status
@@ -324,4 +337,16 @@ func (t *attemptTrace) freeze(last attemptResult) *AttemptHistory {
 	}
 	entries[n-1] = last
 	return &AttemptHistory{entries: entries}
+}
+
+func (h *AttemptHistory) MatchesTarget(term string) bool {
+	if h == nil || term == "" {
+		return false
+	}
+	for _, r := range h.entries {
+		if strings.Contains(strings.ToLower(r.target), term) {
+			return true
+		}
+	}
+	return false
 }

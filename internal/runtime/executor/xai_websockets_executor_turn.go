@@ -154,6 +154,7 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 	if err != nil {
 		return nil, err
 	}
+	cliproxyexecutor.SetWebsocketTarget(ctx, wsURL)
 	sess, state, releaseTurn, err := e.acquireWebsocketTurn(ctx, executionSessionID, req, auth, wsURL)
 	if err != nil {
 		return nil, err

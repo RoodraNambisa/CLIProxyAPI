@@ -37,6 +37,7 @@ func doUpstreamHTTPRequest(client *http.Client, req *http.Request, logical []byt
 		return client.Do(req)
 	}
 	ctx := req.Context()
+	executor.SetUpstreamTarget(ctx, req.URL)
 	mark := func() { executor.MarkUpstreamAttempt(ctx) }
 	trace := &httptrace.ClientTrace{
 		DNSStart:     func(httptrace.DNSStartInfo) { mark() },

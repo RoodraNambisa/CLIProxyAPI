@@ -83,12 +83,12 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 	}
 	metadata, _ := coreusage.RequestMetadataFromContext(ctx)
 	requestDetail := RequestDetail{
-		Media:                   record.Media,
-		CorrelationIDs:          record.CorrelationIDs,
-		ImageAggregation:        record.ImageAggregation,
-		Execution:               record.Execution,
-		Persistent:              record.Persistent,
-		AttemptDetails:          record.AttemptDetails,
+		Media:            record.Media,
+		CorrelationIDs:   record.CorrelationIDs,
+		ImageAggregation: record.ImageAggregation,
+		Execution:        record.Execution,
+		Persistent:       record.Persistent,
+		AttemptDetails:   record.AttemptDetails, UpstreamTarget: record.UpstreamTarget,
 		Timestamp:               timestamp,
 		LatencyMs:               normaliseLatency(record.Latency),
 		TTFTMs:                  normaliseLatency(record.TTFT),

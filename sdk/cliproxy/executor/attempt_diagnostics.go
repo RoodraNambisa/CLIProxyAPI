@@ -25,6 +25,7 @@ type RequestExecutionDiagnostics struct {
 // The slot and its transport callbacks share one marker per binding. Keep the
 // first marker inline so a request without retries needs no extra allocation.
 type executionAttempt struct {
+	target       string
 	diagnostics  *RequestExecutionDiagnostics
 	credential   uint64
 	failureStage string

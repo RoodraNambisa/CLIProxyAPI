@@ -11,6 +11,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
@@ -369,4 +370,8 @@ func (s *sessionUsage) markFailed() {
 	s.mu.Lock()
 	s.base.Failed = true
 	s.mu.Unlock()
+}
+
+func (s *sessionUsage) target(raw string) {
+	s.base.UpstreamTarget = core.UpstreamTarget(raw)
 }

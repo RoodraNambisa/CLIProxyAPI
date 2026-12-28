@@ -160,6 +160,7 @@ func (x *codexWSExchange) open(ctx context.Context, req *cliproxyexecutor.Reques
 	e, auth, q := x.executor, x.auth, &x.request
 	body := buildCodexWebsocketRequestBody(x.bodies.upstream.Bytes())
 	attempt := x.requestLog(body)
+	cliproxyexecutor.SetWebsocketTarget(ctx, x.request.wsURL)
 	conn, resp, err := x.dial(ctx)
 	if err != nil {
 		return x.rejectUpgrade(ctx, attempt, resp, err, req, opts)

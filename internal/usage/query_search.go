@@ -174,7 +174,7 @@ func (s *DetailSearch) match(d *RequestDetail, api, model string, callers map[st
 	if s.Match(d.RequestID) || s.Match(d.ClientRequestID) || s.Match(d.UpstreamRequestID) ||
 		s.Match(d.SessionID) || s.Match(d.ParentSessionID) || s.Match(d.ImageAggregation.BatchID) ||
 		s.Match(index) || s.Match(model) || s.Match(d.ResponseModel) ||
-		s.Match(d.RequestPath) || s.Match(d.RequestMethod) || s.Match(d.ClientIP) ||
+		s.Match(d.UpstreamTarget) || d.AttemptDetails.MatchesTarget(s.term) || s.Match(d.RequestPath) || s.Match(d.RequestMethod) || s.Match(d.ClientIP) ||
 		s.Match(d.ErrorCode) || s.Match(d.ErrorType) {
 		return recordedDetailMatch
 	}

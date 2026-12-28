@@ -197,6 +197,7 @@ func (h *Handler) handleDirect(c *gin.Context, translation bool) {
 	}
 	r.capture.upgraded(upgradeHeaders)
 	r.capture.usage = h.newSessionUsage(r.ctx, selected, routedModel, usage.TransportWebSocket, false)
+	r.capture.usage.target(h.directRealtimeURL(routedModel, quicksilver))
 	defer r.capture.usage.finish()
 	if cap.Protocol != "" {
 		r.capture.usage.speech = &speechUsage{}

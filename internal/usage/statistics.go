@@ -121,6 +121,7 @@ type RequestDetail struct {
 	ImageAggregation coreusage.ImageAggregation `json:"image_aggregation,omitzero"`
 	Persistent       coreusage.PersistentInfo   `json:"persistent,omitzero"`
 	Execution        coreusage.ExecutionInfo    `json:"execution,omitzero"`
+	UpstreamTarget   string                     `json:"upstream_target,omitempty"`
 	AttemptDetails   *coreusage.AttemptHistory  `json:"attempt_details,omitempty"`
 
 	Timestamp            time.Time  `json:"timestamp"`
