@@ -164,21 +164,6 @@ func (p livePolicy) validTriggers(raw json.RawMessage) bool {
 	return true
 }
 
-func validDecisionQuestions(raw json.RawMessage) bool {
-	var questions []json.RawMessage
-	if json.Unmarshal(raw, &questions) != nil || len(questions) < 1 || len(questions) > 64 {
-		return false
-	}
-	for _, item := range questions {
-		q := liveFields(item)
-		kind := liveString(q["type"])
-		if q["instructions"] == nil || (kind != "choice" && kind != "predicate" && kind != "score") {
-			return false
-		}
-	}
-	return true
-}
-
 func validBackendTools(settings map[string]json.RawMessage, extended bool) bool {
 	if raw := settings["tools"]; raw != nil {
 		var tools []json.RawMessage

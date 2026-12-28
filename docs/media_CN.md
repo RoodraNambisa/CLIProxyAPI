@@ -301,7 +301,9 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 {"type":"session.update","session":{"delegation":{"type":"responses","responses":{"model":"gpt-6-luna"}}}}
 ```
 
-使用 Decisions 时，启动配置中的 `delegation.type` 为 `decisions`，同时提供 `delegation.decisions.model` 和 `questions`。可用 `decision.create` 进行评估，或设置 `triggers`，分别响应输入和输出转写事件。每类转写最多一个触发器。上游确认的 `decision.event` 与委派 Responses 用量分别计入辅助记录。
+使用 Decisions 时，设置 `delegation.type` 为 `decisions`，在 `delegation.decisions` 中提供 `model` 和 1–64 个 `questions`。每个问题都要有 `instructions`。判断题使用 `predicate`，选择题使用 `choice` 并提供 2–255 个 `choices`，评分题使用 `score` 并提供 2–10 个 `levels`。
+
+通过 `decision.item.create` 和 `decision.item.delete` 增删用于评估的输入。触发评估时，为每次 `decision.create` 提供会话内唯一的 `event_id`，长度为 1–256 个字符。例如发送 `{"type":"decision.create","event_id":"decision_1"}`。也可以在 `triggers` 中配置输入或输出转写触发器，每类转写最多一个。上游确认的 `decision.event` 与委派 Responses 用量分别计入辅助记录。
 
 WebRTC 的 `client.data_channel.allowed_server_events` 控制客户端可接收哪些事件。省略 `allowed_client_events` 或指定 `all` 时，CPA 只向数据通道开放音频控制、上下文、关闭和当前委派类型需要的事件。显式列表可进一步收窄。`session.update` 需要走 CPA 控制连接，以便重新检查项目权限。
 

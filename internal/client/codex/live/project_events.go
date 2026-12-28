@@ -96,7 +96,7 @@ func (p livePolicy) allowsCommand(body []byte, bound string, allowed func(string
 	case "", "session.start", "session.warm":
 		return false
 	case "decision.create", "decision.item.create", "decision.item.delete":
-		return p.tools && root["model"] == nil && root["session"] == nil && root["delegation"] == nil
+		return p.tools && validDecisionCommand(root)
 	case "response.item.create":
 		if p.kind != "responses" || liveFields(body, "type", "event_id", "item") == nil {
 			return false
@@ -109,7 +109,7 @@ func (p livePolicy) allowsCommand(body []byte, bound string, allowed func(string
 			return p.tools && liveString(item["approval_request_id"]) != "" && (string(item["approve"]) == "true" || string(item["approve"]) == "false")
 		case "tool_search_output":
 			var tools []json.RawMessage
-			if !p.tools || json.Unmarshal(item["tools"], &tools) != nil || len(tools) > 128 {
+			if !p.tools || json.Unmarshal(item["tools"], &tools) != nil || tools == nil || len(tools) > 128 {
 				return false
 			}
 			for _, tool := range tools {
