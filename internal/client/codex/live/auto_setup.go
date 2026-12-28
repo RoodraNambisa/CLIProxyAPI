@@ -40,7 +40,7 @@ type controlLink struct {
 func (s *nativeCallSetup) chooseControl(c *gin.Context, r *liveRequest, headers http.Header) bool {
 	target := controlTarget{lease: s.lease, url: strings.TrimRight(s.handler.websocketBaseURL, "/") + "/live/" + s.allocatedID, headers: make(http.Header)}
 	// Keep only protocol metadata. The lease supplies the credential on every dial.
-	for _, key := range []string{"OpenAI-Alpha", "Originator", "Version", "User-Agent", "Chatgpt-Account-Id"} {
+	for _, key := range []string{"OpenAI-Alpha", "Originator", "Version", "User-Agent", "Chatgpt-Account-Id", "Voice-Session-Id", "X-Session-Id", "Session-Id", "Session_id", "Thread-Id", "X-Codex-Turn-Metadata"} {
 		if value := headers.Get(key); value != "" {
 			target.headers.Set(key, strings.Clone(value))
 		}

@@ -147,12 +147,13 @@ jq -n --arg id "$file_id" '{
 
 - Live 对话模型用 WebRTC，可选 `gpt-live-1.2` 和 `gpt-live-1.2-codex` 等。客户端先发 SDP，再用通话 ID 加入控制连接。直接向 `GET /v1/live` 新建 WebSocket 会收到 `realtime_webrtc_required`。
 - Realtime 对话模型支持 WebRTC，也可以在 `GET /v1/realtime?model=gpt-realtime-2.1` 直接建立 WebSocket。新建连接会按各凭证的别名目标筛选协议。协议不匹配时不会重新向另一类上游提交会话。
+- 旧版 Codex 客户端可以用 `GET /v1/realtime?intent=quicksilver` 新建语音连接，省略模型时使用 `gpt-realtime-1.5`。语音会话 ID 和线程 ID 分开传递。对话元数据仅保留最长 256 字节的 `thread_source`。
 - 为兼容旧客户端，直接 WebSocket 中的 `gpt-live-1-codex` 仍映射到 `gpt-realtime`。WebRTC 中不带版本号的 `gpt-realtime` 仍映射到 `gpt-live-1-codex`。其他新名称按对应的上游模型发送。
 
 打开 `codex.live-enabled` 后，用 CPA 调用密钥向 `POST /v1/realtime/calls` 提交 WebRTC SDP offer。可直接提交 `application/sdp`，也可提交 `application/json`，字段为 `sdp` 和 `session`。使用响应体中的 SDP answer 建立连接，保留 `Location` 里的通话 ID。
 
 - 省略模型和协议时默认使用 `gpt-live-1.1-codex`。旧版 `quicksilver=v1` 客户端未指定模型时选用 `gpt-realtime-1.5`。显式协议头优先，已配置的模型别名和前缀仍按对应路由解析。版本对应关系见 [Codex 客户端源码](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/realtime_conversation.rs#L2587-L2595)。
-- 原调用方可通过 `/v1/live/{call_id}` 或 `/v1/realtime?call_id={call_id}` 加入控制通道。通话结束时用同一密钥调用 `POST /v1/realtime/calls/{call_id}/hangup`。只断开控制通道会保留通话。
+- 原调用方可通过 `/v1/live/{call_id}`、`/v1/realtime?call_id={call_id}` 或 `/v1/realtime?intent=quicksilver&call_id={call_id}` 加入控制通道。加入时沿用通话协商的协议，不再指定模型。通话结束时用同一密钥调用 `POST /v1/realtime/calls/{call_id}/hangup`。只断开控制通道会保留通话。
 - 直连或中继均可协商 Opus 和单路 H.264 上行。中继使用 `codex.live-media-relay.max-video-kbps` 限制视频码率。收到视频包只表明传输成功。要验证模型理解画面，请让它识别问题中没有透露的内容。遇到 `delegation.created` 时，工作交给接入端处理，CPA 只转发事件。
 
 ### 实时转写与翻译

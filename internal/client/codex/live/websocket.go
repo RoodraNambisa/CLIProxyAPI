@@ -61,17 +61,18 @@ func (h *Handler) handleDirect(c *gin.Context, translation bool) {
 		r.fail(c, nil, nil, http.StatusBadRequest, "An existing call requires the sideband endpoint", "invalid_request_error", "realtime_sideband_required", nil, nil)
 		return
 	}
-	query := c.Request.URL.Query()
+	query, queryErr := url.ParseQuery(c.Request.URL.RawQuery)
 	model := strings.TrimSpace(query.Get("model"))
 	intent := query.Get("intent")
-	if len(query["model"]) > 1 || len(query["intent"]) > 1 || (intent != "" && (translation || intent != registry.RealtimeTranscription)) || query.Has("call_id") {
+	quicksilver := intent == quicksilverIntent
+	if queryErr != nil || len(query["model"]) > 1 || len(query["intent"]) > 1 || (intent != "" && (translation || (!quicksilver && intent != registry.RealtimeTranscription))) || query.Has("call_id") {
 		r.fail(c, nil, nil, 400, "Invalid realtime protocol or model selection", "invalid_request_error", "invalid_realtime_request", nil, nil)
 		return
 	}
 	implicit := model == ""
 	grant, temporary := clientSecretAuthorization(c)
 	if temporary {
-		if model != "" && model != grant.model {
+		if quicksilver || (model != "" && model != grant.model) {
 			r.fail(c, nil, nil, http.StatusForbidden, "Realtime credential is not valid for the requested model", "authentication_error", "realtime_client_secret_scope_mismatch", nil, nil)
 			return
 		}
@@ -79,6 +80,8 @@ func (h *Handler) handleDirect(c *gin.Context, translation bool) {
 	}
 	if model == "" {
 		switch {
+		case quicksilver:
+			model = registry.CodexRealtime15ModelID
 		case translation:
 			model = registry.RealtimeTranslateModelID
 		case intent == registry.RealtimeTranscription:
@@ -99,11 +102,14 @@ func (h *Handler) handleDirect(c *gin.Context, translation bool) {
 	defer lease.Close()
 	selected := lease.CloneAuth()
 	cap := registry.CodexRealtimeModel(lease.Model())
-	if translation != (cap.Protocol == registry.RealtimeTranslation) || (intent != "" && cap.Protocol != intent) || (temporary && cap.Protocol != "") {
+	if translation != (cap.Protocol == registry.RealtimeTranslation) || (intent == registry.RealtimeTranscription && cap.Protocol != intent) || ((temporary || quicksilver) && cap.Protocol != "") {
 		r.fail(c, nil, nil, 400, "The selected model requires its matching speech endpoint and a CPA API key", "invalid_request_error", "realtime_protocol_mismatch", nil, nil)
 		return
 	}
 	headers := realtimeProtocolHeaders(c.Request.Header)
+	if alpha := c.GetHeader("OpenAI-Alpha"); quicksilver && (alpha == realtimeAlphaV1 || alpha == realtimeAlphaV2) {
+		headers.Set("OpenAI-Alpha", alpha)
+	}
 	if headers.Get("Originator") == "" {
 		headers.Set("Originator", "Codex Desktop")
 	}
@@ -119,7 +125,7 @@ func (h *Handler) handleDirect(c *gin.Context, translation bool) {
 	if r.capture.current != nil {
 		defer r.capture.setupFailed(c.Writer)
 	}
-	upstream, response, errDial := lease.DialWebsocket(h.directRealtimeURL(routedModel), headers, websocket.Subprotocols(c.Request))
+	upstream, response, errDial := lease.DialWebsocket(h.directRealtimeURL(routedModel, quicksilver), headers, websocket.Subprotocols(c.Request))
 	if errDial != nil {
 		status := realtimeErrorStatus(errDial, http.StatusBadGateway)
 		var body []byte
@@ -211,7 +217,7 @@ func directRealtimeModel(model string) string {
 	return model
 }
 
-func (h *Handler) directRealtimeURL(model string) string {
+func (h *Handler) directRealtimeURL(model string, quicksilver bool) string {
 	base := strings.TrimRight(h.websocketBaseURL, "/")
 	switch registry.CodexRealtimeModel(model).Protocol {
 	case registry.RealtimeTranscription:
@@ -220,6 +226,9 @@ func (h *Handler) directRealtimeURL(model string) string {
 		return base + "/realtime/translations?model=" + url.QueryEscape(model)
 	}
 	query := url.Values{"model": {model}}
+	if quicksilver {
+		query.Set("intent", quicksilverIntent)
+	}
 	return base + "/realtime?" + query.Encode()
 }
 
@@ -232,6 +241,7 @@ func realtimeProtocolHeaders(source http.Header) http.Header {
 			}
 		}
 	}
+	copyVoiceMetadata(headers, source)
 	return headers
 }
 

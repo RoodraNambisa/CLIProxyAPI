@@ -15,7 +15,7 @@ import (
 )
 
 func (h *Handler) HandleRealtimeWebsocket(c *gin.Context) {
-	if q := c.Request.URL.Query(); q.Has("call_id") && !q.Has("intent") {
+	if q := c.Request.URL.Query(); q.Has("call_id") {
 		h.HandleSideband(c)
 		return
 	}
@@ -39,9 +39,16 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 		r.fail(c, nil, nil, http.StatusBadRequest, "Invalid WebSocket handshake", "invalid_request_error", "invalid_websocket_handshake", nil, nil)
 		return
 	}
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
 	id := strings.TrimSpace(c.Param("call_id"))
+	if err != nil || len(query["intent"]) > 1 || len(query["call_id"]) > 1 ||
+		(query.Has("intent") && query.Get("intent") != quicksilverIntent) ||
+		query.Has("model") || (id != "" && query.Has("call_id")) {
+		r.fail(c, nil, nil, http.StatusBadRequest, "Invalid realtime call selection", "invalid_request_error", "invalid_realtime_request", nil, nil)
+		return
+	}
 	if id == "" {
-		id = strings.TrimSpace(c.Query("call_id"))
+		id = strings.TrimSpace(query.Get("call_id"))
 	}
 	if !callIDPattern.MatchString(id) {
 		r.fail(c, nil, nil, http.StatusBadRequest, "Invalid realtime call ID", "invalid_request_error", "invalid_call_id", nil, nil)
@@ -80,7 +87,7 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 		cancelRelay(errLease)
 	}
 	requestHeaders := realtimeCallHeaders(c.Request.Header, call.lease.CloneAuth())
-	if call.alpha != "" && requestHeaders.Get("OpenAI-Alpha") == "" {
+	if call.alpha != "" {
 		requestHeaders.Set("OpenAI-Alpha", call.alpha)
 	}
 	r.capture.setup(h.CaptureStore, requestcapture.SocketSeed(logging.GetGinRequestID(c), c.FullPath(), c.GetString("apiKey")), call.lease.Model(), selected.Index, selected.Provider, call.lease.Model(), c.Request.Header, requestHeaders)
