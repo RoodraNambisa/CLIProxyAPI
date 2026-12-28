@@ -113,6 +113,56 @@ func TestClientIPConfiguredTrustPrecedesZeabur(t *testing.T) {
 	}
 }
 
+// A self-hosted proxy may reach CPA through a single container bridge. Only
+// that explicitly configured peer can supply the address captured for Usage.
+func TestSelfHostedClientIPInUsage(t *testing.T) {
+	t.Setenv("ZEABUR", "")
+	const client = "203.0.113.24"
+	const neighbor = "10.42.0.2"
+	for _, tc := range []struct {
+		name       string
+		trust      config.TrustedProxyList
+		peer, want string
+	}{
+		{"direct", nil, testBridge, testBridge},
+		{"bridge", config.TrustedProxyList{testBridge}, testBridge, client},
+		{"other peer", config.TrustedProxyList{testBridge}, neighbor, neighbor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServerWithConfig(t, func(cfg *config.Config) {
+				cfg.TrustedProxies = tc.trust
+				cfg.UsageStatisticsEnabled = true
+			})
+			history := usage.NewRequestStatistics()
+			s.engine.Any("/test-usage-source", func(c *gin.Context) {
+				ctx, finish := s.handlers.GetContextWithCancel(nil, c, c.Request.Context())
+				defer finish()
+				history.Record(ctx, coreusage.Record{Model: "fixture", Detail: coreusage.Detail{TotalTokens: 1}})
+				c.Status(http.StatusOK)
+			})
+			for _, method := range []string{http.MethodPost, http.MethodGet} {
+				in := httptest.NewRequest(method, "/test-usage-source", nil)
+				in.RemoteAddr = tc.peer + ":39001"
+				in.Header.Set("X-Forwarded-For", client)
+				in.Header.Set("X-Real-IP", client)
+				if method == http.MethodGet {
+					in.Header.Set("Connection", "Upgrade")
+					in.Header.Set("Upgrade", "websocket")
+				}
+				out := httptest.NewRecorder()
+				s.engine.ServeHTTP(out, in)
+				if out.Code != http.StatusOK {
+					t.Fatalf("unexpected %s status %d", method, out.Code)
+				}
+			}
+			page := history.Details(usage.DetailQuery{ClientIP: tc.want, Limit: 5})
+			if page.Total != 2 || len(page.Items) != 2 {
+				t.Fatalf("expected both requests to use %s, got %d", tc.want, len(page.Items))
+			}
+		})
+	}
+}
+
 // Requests share one CNI peer. Management restrictions, usage and HTTP access
 // lines must each follow the source chosen on entry, including on a retry.
 func TestZeaburClientIPAcrossManagementUsageAndAccessLogs(t *testing.T) {

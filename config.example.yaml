@@ -45,6 +45,9 @@ max-request-body-bytes: 0
 # Omit trusted-proxies to use only the local Zeabur ingress gateway on supported
 # Zeabur pods. Other environments use the direct peer. An explicit list replaces
 # discovery. Set [] to ignore forwarded addresses everywhere. Restart after editing.
+# For a self-hosted reverse proxy, use its direct peer as seen by CPA, which may
+# be a container gateway. Only trust a controlled hop that overwrites both
+# X-Forwarded-For and X-Real-IP. Example for one peer: trusted-proxies: ["192.0.2.8"]
 # trusted-proxies: []
 
 # Seconds to drain HTTP requests before closing remaining connections. 0 keeps the 30s default.
