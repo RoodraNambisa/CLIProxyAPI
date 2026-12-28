@@ -158,7 +158,13 @@ func (x *codexWSExchange) observeHandshake(ctx context.Context, attempt helps.Up
 
 func (x *codexWSExchange) open(ctx context.Context, req *cliproxyexecutor.Request, opts *cliproxyexecutor.Options) error {
 	e, auth, q := x.executor, x.auth, &x.request
-	body := buildCodexWebsocketRequestBody(x.bodies.upstream.Bytes())
+	envelope := buildCodexWebsocketRequestBody(x.bodies.upstream.Bytes())
+	if len(envelope) == 0 {
+		invalid := codexStreamStatusErr(http.StatusBadRequest, "invalid websocket request envelope", "invalid_request", "invalid_request_error", nil)
+		invalid.skipAuthResult = true
+		return invalid
+	}
+	body := envelope
 	attempt := x.requestLog(body)
 	cliproxyexecutor.SetWebsocketTarget(ctx, x.request.wsURL)
 	conn, resp, err := x.dial(ctx)
@@ -190,7 +196,7 @@ func (x *codexWSExchange) open(ctx context.Context, req *cliproxyexecutor.Reques
 	x.captured, err = writeCurrentCodexWebsocketMessage(ctx, auth, x.session, conn, body, q.headers, resp)
 	redialed := err != nil
 	if redialed {
-		if errRetry := x.retryWrite(ctx, err); errRetry != nil {
+		if errRetry := x.retryWrite(ctx, err, envelope); errRetry != nil {
 			x.releaseReader(ctx, "send_error", errRetry)
 			return errRetry
 		}
@@ -217,7 +223,7 @@ func (x *codexWSExchange) open(ctx context.Context, req *cliproxyexecutor.Reques
 
 // Only an unsent, replayable standalone request may redial. Keep the new
 // reader paired with its connection even when the retry itself fails.
-func (x *codexWSExchange) retryWrite(ctx context.Context, sendErr error) error {
+func (x *codexWSExchange) retryWrite(ctx context.Context, sendErr error, envelope []byte) error {
 	if x.turn != nil {
 		cliproxyexecutor.ObserveWSRecovery(ctx, cliproxyexecutor.WSRecoveryReasonSendError, 0)
 	}
@@ -252,7 +258,9 @@ func (x *codexWSExchange) retryWrite(ctx context.Context, sendErr error) error {
 	}
 	x.readCh = sess.replaceActiveForConn(x.readCh, x.conn, conn)
 	x.conn = conn
-	body := x.applyTime(ctx, buildCodexWebsocketRequestBody(x.bodies.upstream.Bytes()))
+	// The route may change after redial, so reapply only the per-connection
+	// context to the saved envelope, never to an already patched frame.
+	body := x.applyTime(ctx, envelope)
 	x.observeHandshake(ctx, x.requestLog(body), resp)
 	x.captured, err = writeCurrentCodexWebsocketMessage(ctx, x.auth, sess, conn, body, x.request.headers, resp)
 	if err != nil {
